@@ -1,8 +1,19 @@
-# Spotifuck
+<h1 align="center">
+  <img src="docs/assets/spotifuck.png" width="128" height="128" alt=""><br>
+  Spotifuck
+</h1>
 
-Локальный музыкальный плеер для macOS на Rust с интерфейсом в стиле Spotify. Работает без аккаунта, подписки и подключения к интернету.
+<p align="center"><strong>Музыка вне политики.</strong></p>
 
-[Скачать 0.1.0 Beta 1](https://github.com/ipazzxyz/spotifuck/releases/tag/v0.1.0-beta.1) · macOS 13+ · Apple Silicon
+<p align="center">
+  Локальный плеер для macOS на Rust с интерфейсом в стиле Spotify.<br>
+  Работает без аккаунта, подписки и интернета.
+</p>
+
+<p align="center">
+  <a href="https://github.com/ipazzxyz/spotifuck/releases/tag/v0.1.0-beta.1"><strong>Скачать 0.1.0 Beta 1</strong></a>
+  &nbsp;·&nbsp; macOS 13+ &nbsp;·&nbsp; Apple Silicon
+</p>
 
 ## Предыстория
 
