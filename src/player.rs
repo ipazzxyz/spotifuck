@@ -1,5 +1,5 @@
 use rand::seq::SliceRandom;
-use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink};
+use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 use serde::Serialize;
 use std::{fs::File, path::Path, time::Duration};
 
@@ -28,6 +28,24 @@ impl Queue {
             self.index = 0;
             self.ids[1..].shuffle(&mut rand::rng());
         }
+    }
+    pub fn drop_tracks(&mut self, ids: Vec<String>, from: Option<usize>, before: usize) {
+        let mut at = before.min(self.ids.len());
+        if !self.ids.is_empty() {
+            at = at.max(self.index + 1)
+        }
+        if let Some(i) = from {
+            if i <= self.index || ids.len() != 1 || self.ids.get(i) != ids.first() {
+                return;
+            }
+            self.remove_upcoming(i);
+            if i < at {
+                at -= 1
+            }
+        }
+        let original = self.original_position(at).unwrap_or(self.order.len());
+        self.order.splice(original..original, ids.iter().cloned());
+        self.ids.splice(at..at, ids);
     }
     pub fn insert_next(&mut self, id: &str) {
         let next = (self.index + 1).min(self.ids.len());
@@ -97,13 +115,88 @@ impl Queue {
     }
 }
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
+
+// Run the envelope on the audio thread so it also freezes when paused.
+fn envelope(input: impl Source, command: Arc<AtomicU32>, fade_ms: u32) -> impl Source {
+    let rate = input.sample_rate();
+    let step_ms = (rate / 500) as f64 * 1000. / rate as f64;
+    let mut elapsed = 0.;
+    let mut gain = if fade_ms == 0 { 1. } else { 0. };
+    let mut outgoing = None;
+    input
+        .amplify(1.)
+        .stoppable()
+        .periodic_access(Duration::from_millis(2), move |s| {
+            let duration = command.load(Ordering::Relaxed);
+            if duration == u32::MAX {
+                gain = 1.;
+                elapsed = fade_ms as f64;
+            } else if duration > 0 {
+                let start = *outgoing.get_or_insert_with(|| {
+                    elapsed = 0.;
+                    gain
+                });
+                let progress = (elapsed / duration as f64).min(1.);
+                gain = start * (progress * std::f64::consts::FRAC_PI_2).cos();
+                if progress >= 1. {
+                    s.stop()
+                }
+            } else if fade_ms > 0 {
+                gain = ((elapsed / fade_ms as f64).min(1.) * std::f64::consts::FRAC_PI_2).sin();
+            }
+            s.inner_mut().set_factor(gain as f32);
+            elapsed += step_ms;
+        })
+}
+
 #[derive(Default)]
 pub struct Audio {
     pub sink: Option<Sink>,
+    pub equalizer: crate::equalizer::Control,
     stream: Option<OutputStream>,
+    pub outgoing: Option<Sink>,
+    command: Arc<AtomicU32>,
+    duration: Option<f64>,
 }
 impl Audio {
-    pub fn play(&mut self, path: &Path, volume: f32) -> Result<(), String> {
+    pub fn stop(&mut self) {
+        self.sink = None;
+        self.outgoing = None;
+    }
+    pub fn volume(&self, value: f32) {
+        for s in self.sink.iter().chain(&self.outgoing) {
+            s.set_volume(value)
+        }
+    }
+    pub fn toggle(&self) {
+        let paused = self.sink.as_ref().is_some_and(Sink::is_paused);
+        for s in self.sink.iter().chain(&self.outgoing) {
+            if paused { s.play() } else { s.pause() }
+        }
+    }
+    pub fn ready(&mut self, seconds: u8) -> bool {
+        if self.outgoing.as_ref().is_some_and(Sink::empty) {
+            self.outgoing = None
+        }
+        let (Some(s), Some(length)) = (&self.sink, self.duration) else {
+            return false;
+        };
+        seconds > 0
+            && self.outgoing.is_none()
+            && !s.is_paused()
+            && length - s.get_pos().as_secs_f64() <= (seconds as f64).min(length / 2.)
+    }
+    pub fn play(
+        &mut self,
+        path: &Path,
+        volume: f32,
+        seconds: u8,
+        length: f64,
+    ) -> Result<(), String> {
         let file = File::open(path).map_err(|_| "Файл недоступен. Проверьте путь к нему.")?;
         let decoder = Decoder::try_from(file).map_err(|_| "Не удалось декодировать трек")?;
         if self.stream.is_none() {
@@ -114,15 +207,61 @@ impl Audio {
         }
         let sink = Sink::connect_new(self.stream.as_ref().unwrap().mixer());
         sink.set_volume(volume);
-        sink.append(decoder);
+        let duration = decoder
+            .total_duration()
+            .map(|d| d.as_secs_f64())
+            .filter(|d| *d > 0.)
+            .or((length > 0.).then_some(length));
+        let mut overlap = (seconds as f64).min(duration.unwrap_or(f64::INFINITY) / 2.);
+        if let Some(old) = &self.sink {
+            if old.is_paused() || old.empty() {
+                overlap = 0.
+            }
+            if let Some(end) = self.duration {
+                overlap = overlap.min(end - old.get_pos().as_secs_f64())
+            }
+        } else {
+            overlap = 0.
+        }
+        let ms = (overlap * 1000.) as u32;
+        self.outgoing = None;
+        if ms > 0 {
+            self.command.store(ms, Ordering::Relaxed);
+            self.outgoing = self.sink.take();
+        }
+        self.duration = duration;
+        self.command = Arc::default();
+        sink.append(envelope(
+            self.equalizer.wrap(decoder),
+            self.command.clone(),
+            ms,
+        ));
         self.sink = Some(sink);
         Ok(())
     }
-    pub fn seek(&self, seconds: f64) -> Result<(), String> {
+    pub fn seek(&mut self, seconds: f64) -> Result<(), String> {
         if let Some(s) = &self.sink {
             s.try_seek(Duration::from_secs_f64(seconds.max(0.)))
                 .map_err(|_| "Для этого файла перемотка недоступна")?;
+            self.outgoing = None;
+            self.command.store(u32::MAX, Ordering::Relaxed);
         }
         Ok(())
+    }
+}
+
+#[test]
+fn crossfade_is_equal_power_and_stops_outgoing_audio() {
+    use rodio::buffer::SamplesBuffer;
+    let input = || SamplesBuffer::new(1, 48000, vec![1.; 96000]);
+    let command = Arc::new(AtomicU32::new(1000));
+    let out: Vec<_> = envelope(input(), command, 0).collect();
+    let incoming: Vec<_> = envelope(input(), Arc::default(), 1000).collect();
+    assert_eq!(out.len(), 48000);
+    assert_eq!(incoming[0], 0.);
+    assert_eq!(incoming[48000], 1.);
+    assert!((incoming[24000] - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001);
+    for (x, y) in out.iter().zip(incoming) {
+        assert!((x * x + y * y - 1.).abs() < 0.0001)
     }
 }

@@ -1,3 +1,4 @@
+use lofty::picture::{Picture, PictureType};
 use lofty::{
     file::{AudioFile, TaggedFileExt},
     tag::Accessor,
@@ -22,6 +23,8 @@ pub struct Track {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Playlist {
+    #[serde(default)]
+    pub art: String,
     pub name: String,
     pub ids: Vec<String>,
 }
@@ -34,7 +37,8 @@ pub struct Library {
     pub likes: Vec<String>,
     pub recent: Vec<String>,
     pub volume: f32,
-    pub demo: bool,
+    pub crossfade: u8,
+    pub equalizer: crate::equalizer::Settings,
     pub repeat: u8,
     pub shuffle: bool,
 }
@@ -46,7 +50,8 @@ impl Default for Library {
             likes: vec![],
             recent: vec![],
             volume: 0.65,
-            demo: true,
+            crossfade: 3,
+            equalizer: Default::default(),
             repeat: 0,
             shuffle: false,
         }
@@ -77,6 +82,7 @@ impl Library {
     }
 }
 
+#[cfg(test)]
 pub fn demos(root: &Path) -> Vec<Track> {
     [
         ("Night Lines", "Neon Drift", 23),
@@ -143,7 +149,10 @@ fn read_track(path: PathBuf, covers: &Path) -> Option<Track> {
         .unwrap_or_else(|| "Неизвестный альбом".into());
     let id = format!("l{:016x}", rand::random::<u64>());
     let art = tag
-        .and_then(|t| t.pictures().first())
+        .and_then(|t| {
+            t.get_picture_type(PictureType::CoverFront)
+                .or_else(|| t.pictures().first())
+        })
         .and_then(|p| thumbnail(p.data(), covers, &id))
         .unwrap_or_default();
     Some(Track {
@@ -207,5 +216,119 @@ pub fn scan(mut paths: Vec<PathBuf>, mut known: HashSet<PathBuf>, covers: &Path)
         }
     }
     result.added.sort_by(|a, b| a.path.cmp(&b.path));
+    result
+}
+
+#[derive(Default, Deserialize, Clone)]
+pub struct Patch {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+}
+
+impl Patch {
+    pub fn apply(&self, t: &mut Track, art: Option<&str>) {
+        if let Some(v) = &self.title {
+            t.title.clone_from(v)
+        }
+        if let Some(v) = &self.artist {
+            t.artist.clone_from(v)
+        }
+        if let Some(v) = &self.album {
+            t.album.clone_from(v)
+        }
+        if let Some(key) = art {
+            t.art = key.to_owned()
+        }
+    }
+}
+
+pub fn store_cover(dir: &Path, bytes: &[u8]) -> std::io::Result<String> {
+    let key = format!("l{:016x}.jpg", rand::random::<u64>());
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join(&key), bytes)?;
+    Ok(key)
+}
+
+// Verify a same-directory copy before replacing the original.
+pub fn write_tags(
+    path: &Path,
+    changes: &Patch,
+    art: Option<&[u8]>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use lofty::{
+        config::WriteOptions,
+        tag::{Tag, TagExt},
+    };
+    let path = path.canonicalize()?;
+    let before = fs::metadata(&path)?;
+    if before.permissions().readonly() {
+        return Err("read only".into());
+    }
+    let mut file = lofty::read_from_path(&path)?;
+    if file.primary_tag().is_none() {
+        let mut tag = Tag::new(file.primary_tag_type());
+        if let Some(first) = file.first_tag() {
+            tag = first.clone();
+            tag.re_map(file.primary_tag_type());
+        }
+        file.insert_tag(tag);
+    }
+    let tag = file.primary_tag_mut().ok_or("unsupported")?;
+    if let Some(v) = &changes.title {
+        tag.set_title(v.clone())
+    }
+    if let Some(v) = &changes.artist {
+        tag.set_artist(v.clone())
+    }
+    if let Some(v) = &changes.album {
+        tag.set_album(v.clone())
+    }
+    if let Some(data) = art {
+        let mut picture = Picture::from_reader(&mut std::io::Cursor::new(data))?;
+        picture.set_pic_type(PictureType::CoverFront);
+        tag.remove_picture_type(PictureType::CoverFront);
+        tag.push_picture(picture);
+    }
+    let tmp = path.with_file_name(format!(
+        ".spotifuck-{:016x}.{}",
+        rand::random::<u64>(),
+        path.extension().unwrap_or_default().to_string_lossy()
+    ));
+    let mut dest = fs::File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&tmp)?;
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        dest.set_permissions(before.permissions())?;
+        std::io::copy(&mut fs::File::open(&path)?, &mut dest)?;
+        use std::io::Seek;
+        dest.rewind()?;
+        tag.save_to(&mut dest, WriteOptions::default())?;
+        dest.sync_all()?;
+        let verify = lofty::read_from_path(&tmp)?;
+        let saved = verify.primary_tag().ok_or("missing tag")?;
+        if saved.title() != tag.title()
+            || saved.artist() != tag.artist()
+            || saved.album() != tag.album()
+            || !saved
+                .pictures()
+                .iter()
+                .map(|p| p.data())
+                .eq(tag.pictures().iter().map(|p| p.data()))
+        {
+            return Err("tag mismatch".into());
+        }
+        let now = fs::metadata(&path)?;
+        if now.modified()? != before.modified()? || now.len() != before.len() {
+            return Err("changed".into());
+        }
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
     result
 }

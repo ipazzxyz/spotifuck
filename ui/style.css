@@ -244,3 +244,64 @@ form>div{margin-top:24px;display:flex;justify-content:end;gap:16px}
   .equalizer i:nth-child(2){height:100%}
   .equalizer i:nth-child(3){height:72%}
 }
+.artistLink{color:inherit;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;display:inline-block;vertical-align:bottom}
+.artistLink:hover{color:white;text-decoration:underline}
+@container(max-width:620px){.artistLink.album{display:none}}
+.trackOrder{display:flex;align-items:center;justify-content:space-between;margin:16px 0}
+.trackOrder button{min-height:32px;font-size:14px;font-weight:550}
+#trackSort{gap:9px;margin-left:6px}
+#trackSort:hover,body:has(#menu[data-kind=sort]:not([hidden])) #trackSort{color:white}
+#menu[data-kind=sort]{min-width:210px}
+#menu[data-kind=sort] button[aria-checked=true]{color:var(--green)}
+#menu[data-kind=sort] button svg{margin-left:auto;color:inherit}
+@container(max-width:390px){.trackOrder button{font-size:12px}#trackSort{margin-left:0;gap:5px}}
+#metadata label{display:block;color:#ddd;margin-top:16px}
+#metadata input{margin-top:5px;padding:10px;-webkit-user-select:text}
+#metadata input[type=checkbox]{width:auto;margin:0 6px 0 0;accent-color:var(--green)}
+#metadata input:focus-visible{outline:2px solid white}
+#metadata small{white-space:normal;font-size:12px}
+#metadata p{color:#ff9999}
+.trackOrder{gap:10px;flex-wrap:wrap}
+.trackOrder h2{margin-right:auto}
+.row.picked{background:#ffffff28}
+.row.picked:hover{background:#ffffff33}
+#selectionBar:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px;position:sticky;top:0;z-index:3;background:#242424;padding:12px;border-radius:8px}
+#selectionBar button:first-child{color:var(--green);font-weight:650}
+#metadata{max-height:calc(100vh - 32px);overflow:auto;width:450px}
+#metadata .coverEdit{justify-content:start;align-items:center;margin-top:16px;flex-wrap:wrap}
+#coverPreview,#coverPreview .art,#coverPreview>img{width:72px;height:72px;object-fit:cover;border-radius:6px}
+#metadata .coverEdit label{margin:0;border:1px solid #999;border-radius:24px;padding:8px 14px;cursor:pointer;position:relative}
+#metadata .coverEdit input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
+#metadata .coverEdit label:focus-within{outline:2px solid white}
+#metadata.playlistCoverMode form>label,#metadata.playlistCoverMode form>small:not(#editScope),#autoCover[hidden],#undoCover[hidden]{display:none}
+.editHero{position:relative}
+.editHero>svg{position:absolute;opacity:0;color:white;filter:drop-shadow(0 1px 5px #000)}
+.editHero:is(:hover,:focus-visible)>svg{opacity:1}
+.editHero:is(:hover,:focus-visible) .art{filter:brightness(.5)}
+
+/* Track destinations */
+#trackBadge{position:fixed;top:0;left:0;z-index:30;pointer-events:none;background:#282828;color:white;font-weight:650;border-radius:8px;box-shadow:0 6px 24px #0009;padding:12px 18px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.movingTracks #queueButton{color:var(--green);outline:1px dashed currentColor}
+[data-drop=into]{box-shadow:inset 0 0 0 2px var(--green);background:#19402a!important}
+[data-drop=above]{box-shadow:inset 0 2px var(--green)}
+[data-drop=below]{box-shadow:inset 0 -2px var(--green)}
+#menu[data-kind=save] button[aria-checked=true] svg{color:var(--green)}
+@media(max-width:940px){.extras{gap:9px}#volume{width:56px;margin-left:-4px}}
+
+/* Karaoke */
+.singing header,.singing #workspace,.singing .extras [aria-controls=detail],.singing .extras [data-a=fullscreen]{display:none}
+body.singing{grid-template-rows:minmax(0,1fr) 88px}
+#karaoke:not([hidden]){display:grid;grid-template-rows:auto minmax(0,1fr);margin:0 8px;padding:0;min-height:0;background:radial-gradient(ellipse at 10% 10%,#245f54,transparent 85%),linear-gradient(125deg,#142c34,#191629);overflow:hidden}
+.lyricHead{display:flex;align-items:center;padding:30px 5vw 12px max(110px,8vw);gap:24px}
+.lyricHead>div{flex:1;min-width:0}
+.lyricHead strong,.lyricHead small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.lyricHead strong{font-size:20px}
+.lyricHead span{font-weight:750;letter-spacing:2px;font-size:12px;color:#fffb}
+.lyricHead button{border-radius:50%;width:40px;height:40px;background:#ffffff18;color:white}
+#lines{position:relative;overflow:auto;scrollbar-width:none;mask-image:linear-gradient(transparent,#000 13%,#000 85%,transparent);font-size:clamp(34px,4.4vw,82px);font-weight:800;letter-spacing:-.03em;line-height:1.2;overflow-wrap:anywhere}
+#lines:has(>button){padding-block:30vh}
+#lines>button,.plainLyrics{display:block;text-align:left;width:82%;margin:auto;padding:.22em 0;letter-spacing:inherit;color:#ffffff69;transition:color .25s}
+#lines>button.live,#lines>button:hover,.plainLyrics{color:white}
+.plainLyrics{white-space:pre-wrap;padding:10vh 0;line-height:1.5}
+.lyricStatus{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;font-size:clamp(22px,3vw,46px)}
+.lyricStatus button{font-size:15px}

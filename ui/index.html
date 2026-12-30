@@ -2,13 +2,20 @@
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="settings.css">
 <script defer src="icons.js"></script>
 <script defer src="layout.js"></script>
 <script defer src="playback.js"></script>
 <script defer src="app.js"></script>
+<script defer src="collection.js"></script>
 <script defer src="menus.js"></script>
+<script defer src="equalizer.js"></script>
+<script defer src="settings.js"></script>
+<script defer src="tracks.js"></script>
+<script defer src="lyrics.js"></script>
+<script defer src="vim.js"></script>
 <title>Spotifuck</title>
 </head>
 <body>
@@ -18,7 +25,7 @@
     <button class="home" data-a="home" title="Главная"></button>
     <div class="search"><button data-a="focus" title="Поиск (⌘ K)"></button><input id="query" placeholder="Что хочешь включить?" aria-label="Поиск музыки" autocomplete="off"><button data-a="browse" title="Обзор"></button></div>
   </div>
-  <div class="account"><button data-a="choose" class="white"></button><button class="viewButton" data-a="view" aria-label="Настроить вид" title="Настроить вид (⌘ ,)" aria-haspopup="menu"></button><button class="profile" data-a="settings" title="Настройки"></button></div>
+  <div class="account"><button data-a="choose" class="white"></button><button class="viewButton" data-a="view" aria-label="Настроить вид" title="Настроить вид" aria-haspopup="menu"></button><button class="profile" data-a="settings" title="Настройки и справка" aria-haspopup="menu"></button></div>
 </header>
 <div id="workspace">
   <aside id="library"></aside>
@@ -27,6 +34,11 @@
   <div class="splitter" id="rightGrip" data-edge="right" role="separator" aria-controls="detail" aria-label="Ширина правой панели" aria-orientation="vertical" tabindex="0" title="Потяните для изменения ширины · Двойной щелчок для сброса"></div>
   <aside id="detail"></aside>
 </div>
+<section id="karaoke" hidden aria-label="Текст песни">
+  <div class="lyricHead"><div><strong id="lyricTitle"></strong><small id="lyricArtist"></small></div>
+  <span>LRCLIB</span><button data-a="lyrics" title="Закрыть (Esc)" aria-label="Закрыть текст"></button></div>
+  <div id="lines"></div>
+</section>
 <footer>
   <div id="song"></div>
   <div class="transport">
@@ -34,6 +46,7 @@
     <div class="timeline"><time id="elapsed">0:00</time><input id="seek" aria-label="Перемотка" type="range" min="0" max="1" step="0.01" value="0"><time id="duration">0:00</time></div>
   </div>
   <div class="extras">
+    <button id="lyricsButton" data-a="lyrics" title="Текст песни на весь экран · LRCLIB" aria-label="Текст песни" aria-pressed="false"></button>
     <button id="nowButton" data-a="now" aria-label="Сейчас играет" aria-controls="detail" aria-pressed="false"></button>
     <button id="queueButton" data-a="queue" aria-label="Очередь" aria-controls="detail" aria-pressed="false"></button>
     <button data-a="mute" title="Выключить или включить звук"></button>
@@ -43,6 +56,19 @@
 </footer>
 <div id="menu" role="menu" hidden></div>
 <dialog id="playlistDialog"><form><h2></h2><input placeholder="Название плейлиста" maxlength="100"><div><button type="button" data-a="cancel">Отмена</button><button class="green">Сохранить</button></div></form></dialog>
+<dialog id="metadata" aria-labelledby="editorTitle"><form>
+  <h2 id="editorTitle">Изменить метаданные</h2>
+  <small id="editScope"></small>
+  <div class="coverEdit"><div id="coverPreview"></div><label>Выбрать обложку<input id="coverFile" type="file" accept="image/jpeg,image/png,image/webp"></label><button type="button" id="undoCover" hidden>Отменить</button></div>
+  <button type="button" id="autoCover" hidden>Вернуть обложку первого трека</button>
+  <label>Название<input name="title"></label>
+  <label>Исполнитель<input name="artist"></label>
+  <label>Альбом<input name="album"></label>
+  <label><input type="checkbox" name="write"> Записать изменения в исходные файлы</label>
+  <small>Без галочки изменения сохранятся только в Spotifuck.</small>
+  <p role="alert"></p>
+  <div><button type="button" id="cancelEdit">Отмена</button><button class="green">Сохранить</button></div>
+</form></dialog>
 <dialog id="shortcuts" aria-labelledby="shortcutsTitle">
   <div class="shortcutTitle">
     <h2 id="shortcutsTitle">Сочетания клавиш</h2>
@@ -59,9 +85,18 @@
     <dt>Добавить файлы или папки</dt><dd><kbd>⌘</kbd><kbd>O</kbd></dd>
     <dt>Поиск</dt><dd><kbd>⌘</kbd><kbd>K</kbd> или <kbd>⌘</kbd><kbd>F</kbd></dd>
     <dt>Свернуть или развернуть медиатеку</dt><dd><kbd>⌘</kbd><kbd>B</kbd></dd>
-    <dt>Настроить вид</dt><dd><kbd>⌘</kbd><kbd>,</kbd></dd>
+    <dt>Открыть настройки</dt><dd><kbd>⌘</kbd><kbd>,</kbd></dd>
     <dt>Сочетания клавиш</dt><dd><kbd>⌘</kbd><kbd>/</kbd></dd>
     <dt>Закрыть меню или отменить перетаскивание</dt><dd><kbd>Esc</kbd></dd>
+  </dl>
+  <h3>Режим Vim · включается в настройках</h3>
+  <dl>
+    <dt>Показать подсказки и набрать код</dt><dd><kbd>F</kbd></dd>
+    <dt>Прокрутить вниз или вверх</dt><dd><kbd>J</kbd> <kbd>K</kbd></dd>
+    <dt>На полстраницы вниз или вверх</dt><dd><kbd>D</kbd> <kbd>U</kbd></dd>
+    <dt>В начало или конец</dt><dd><kbd>gg</kbd> <kbd>⇧ G</kbd></dd>
+    <dt>Назад или вперёд</dt><dd><kbd>⇧ H</kbd> <kbd>⇧ L</kbd></dd>
+    <dt>Поиск и справка</dt><dd><kbd>/</kbd> <kbd>?</kbd></dd>
   </dl>
 </dialog>
 <div id="toast" role="status" hidden></div>

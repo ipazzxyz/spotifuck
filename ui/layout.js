@@ -18,7 +18,7 @@ function fitPanels(width,prefs,showRight){
   return {left,right,mini,autoMini,maxLeft,maxRight,noLibrary}
 }
 function defaults(){
-  return {left:null,right:null,collapsed:false,compact:false,hidden:[]}
+  return {left:null,right:null,collapsed:false,compact:false,hidden:[],theme:'classic',vim:false}
 }
 let prefs=defaults(),panel='',sizes,drag
 const workspace=document.querySelector('#workspace')
@@ -54,6 +54,7 @@ function togglePanel(key){
   saveView()
 }
 function applyView(){
+  if(document.documentElement)document.documentElement.dataset.theme=prefs.theme||"classic"
   syncPanelButtons()
   sizes=fitPanels(innerWidth,prefs,!!panel)
   workspace.classList.toggle('open',!!panel)
@@ -105,6 +106,7 @@ function refreshWidths(){
   // Keep the DOM, focus and scroll position stable between grid breakpoints.
   if(page==='home'&&(gridCount!==columnCount()||wideGrid!==(main.clientWidth>945)))renderMain()
   else if(page==='mixes')main.style.setProperty('--cols',columnCount())
+  else if(page==='settings')syncPreferences()
 }
 function endDrag(cancel=false){
   if(!drag)return

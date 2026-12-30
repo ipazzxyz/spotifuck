@@ -8,7 +8,13 @@ fn main() {
         .file("src/macos.m")
         .flag("-fobjc-arc")
         .compile("macos");
-    for framework in ["AppKit", "Foundation", "WebKit"] {
+    for framework in [
+        "MediaPlayer",
+        "AppKit",
+        "Foundation",
+        "WebKit",
+        "UniformTypeIdentifiers",
+    ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

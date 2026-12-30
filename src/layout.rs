@@ -9,6 +9,8 @@ pub struct Layout {
     panel: Option<Panel>,
     collapsed: bool,
     compact: bool,
+    theme: String,
+    vim: bool,
     hidden: Vec<String>,
 }
 

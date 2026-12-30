@@ -1,0 +1,88 @@
+.preferences{max-width:740px;margin:0 auto;padding:32px 4px 16px;line-height:1.45}
+.prefHead,.prefRow,.prefWidth,.prefButtons,.aboutApp,.projectLinks a{display:flex;align-items:center;gap:14px}
+.prefHead,.prefRow,.projectLinks a{justify-content:space-between}
+.prefHead h1{font-size:clamp(29px,6cqw,38px);letter-spacing:-1.3px;line-height:1.1;outline:none}
+.preferences h2{margin:30px 0 8px;font-size:21px;letter-spacing:-.6px}
+.preferences p{font-size:15px;color:#ddd;line-height:1.55;margin:10px 0 16px}
+.preferences small,.preferences .prefNote{color:var(--dim);font-size:13px;white-space:normal;margin:3px 0}
+.prefRow{min-height:48px;padding:7px 0;color:#eee}
+.prefRow+.prefRow,.projectLinks a,.preferences details{border-top:1px solid #ffffff12}
+.prefRow .modeButton{font:inherit;color:#fff;justify-content:space-between;background:#ffffff0b;border:1px solid #ffffff38;border-radius:20px;padding:8px 14px;width:166px;cursor:pointer}
+.prefRow .modeButton:hover{border-color:#aaa}
+.prefWidth[hidden]{display:none}
+.preferences .crossfade{margin:16px 0}
+.prefWidth{margin:2px 0 10px;gap:10px}
+.prefWidth input{flex:1}
+.prefWidth input[type=range]::-webkit-slider-thumb{opacity:1}
+.prefWidth input[type=range]{background-image:linear-gradient(to right,var(--green) var(--pos),#555 var(--pos))}
+.prefWidth output{font-variant-numeric:tabular-nums;font-size:13px;color:var(--dim);width:60px;text-align:right}
+.prefWidth button{width:30px;height:30px;border-radius:50%}
+.prefWidth button:not(:disabled):hover{background:#383838}
+.prefRow [role=switch]{height:32px;min-width:44px}
+.prefRow .switch{width:36px;height:20px}
+.prefRow .switch:before{width:14px;height:14px}
+.prefRow [aria-checked=true] .switch:before{transform:translateX(16px)}
+.preferences :is(button,input,select,a,summary):focus-visible{outline:2px solid #fff;outline-offset:3px}
+.prefAction,.prefReset button{color:white;border:1px solid #ffffff66;padding:8px 15px;border-radius:22px;font-size:13px;font-weight:650}
+.prefReset{margin-top:16px}
+.prefAction:hover,.prefReset button:hover{border-color:#fff;background:#ffffff09}
+.prefLink{font-weight:650;color:var(--green);margin:16px 0 8px}
+.prefButtons{flex-wrap:wrap;gap:10px;margin:18px 0}
+.aboutApp{margin-top:28px;gap:16px}
+.aboutApp h2{font-size:28px;margin:0;letter-spacing:-1px}
+.preferences details:first-of-type,.projectLinks a:first-child{border-top:none}
+.preferences summary,.projectLinks a{padding:14px 0;cursor:pointer;font-weight:550;list-style:none}
+.preferences summary::-webkit-details-marker{display:none}
+.preferences summary:after{content:'';float:right;width:7px;height:7px;margin:4px 5px 0 10px;border:solid var(--dim);border-width:0 2px 2px 0;transform:rotate(45deg)}
+.preferences details[open] summary:after{transform:rotate(225deg);margin-top:8px}
+.preferences details p{font-size:14px;color:#ccc;margin:0 0 12px}
+.preferences code{user-select:text;-webkit-user-select:text;overflow-wrap:anywhere}
+.projectLinks a{color:white;text-decoration:none}
+.projectLinks svg{color:var(--dim)}
+.projectLinks a:hover,.preferences summary:hover{color:var(--green)}
+@container(max-width:450px){
+  .preferences{padding:22px 0 8px}
+  .prefRow{gap:8px}
+  .prefRow .modeButton{width:148px}
+  .prefAction{padding:7px 10px}
+}
+
+/* The ten slider centers share the SVG's horizontal grid. */
+.eqTitle{margin:22px 0 6px}
+.eqTitle h2{margin:0}
+.eqTitle [role=switch]{font-size:13px}
+.eqCard{background:#ffffff08;border:1px solid #ffffff0f;border-radius:12px;padding:8px 18px 14px}
+.eqCard .prefRow{gap:6px}
+.eqCard button{font-size:13px;font-weight:600;gap:6px}
+.eqChart{--height:144px;display:flex;align-items:stretch;color:#aaa;margin:38px 0 30px;font-size:12px;font-variant-numeric:tabular-nums}
+.eqActive .eqChart{color:var(--green)}
+.eqScale{position:relative;display:flex;flex-direction:column;justify-content:space-between;margin:-9px 8px -9px 0;color:var(--dim);text-align:right;width:30px}
+.eqScale:before,.eqScale:after{position:absolute;align-self:flex-end;font-size:11px}
+.eqScale:before{content:'дБ';transform:translateY(-22px)}
+.eqScale:after{content:'Гц';top:calc(var(--height) + 22px)}
+.eqPlot{display:flex;position:relative;flex:1;height:var(--height);background:repeating-linear-gradient(to bottom,#ffffff12 0 1px,transparent 1px 25%);border-bottom:1px solid #ffffff12}
+.eqPlot:before{content:'';position:absolute;top:50%;width:100%;height:1px;background:#ffffff24}
+.eqPlot svg{position:absolute;width:100%;height:100%;overflow:visible;pointer-events:none}
+.eqBand{position:relative;flex:1;display:grid;place-items:center}
+.eqBand:before{content:'';width:1px;height:100%;background:#ffffff10}
+.eqBand span,.eqBand output{position:absolute;font-weight:550}
+.eqBand span{top:calc(100% + 13px);color:var(--dim)}
+.eqBand output{bottom:calc(100% + 13px)}
+.eqBand input[type=range]{position:absolute;width:calc(var(--height) + 14px);height:26px;transform:rotate(-90deg);cursor:ns-resize;background:none;touch-action:none}
+.eqBand input[type=range]::-webkit-slider-thumb{opacity:1;width:14px;height:14px;box-shadow:0 1px 5px #0006}
+.eqBand input[type=range]:is(:hover,:active)::-webkit-slider-thumb{background:var(--green);box-shadow:0 0 0 5px #1ed76033}
+@container(max-width:450px){
+  .eqCard{padding-inline:10px}
+  .eqChart{font-size:11px;--height:120px}
+  .eqScale{width:24px;margin-right:4px}
+}
+
+.modeButton svg{transform:rotate(90deg)}
+.modeButton span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:root[data-theme=ocean]{--green:#57dafa;--bg:#101e2b;--base:#07121d;--surface:#20384b;--tint:#185274}
+:root[data-theme=plum]{--green:#d5a5ff;--bg:#21172b;--base:#110b19;--surface:#382545;--tint:#603476}
+:root[data-theme=amber]{--green:#ffba61;--bg:#241b15;--base:#150e09;--surface:#423125;--tint:#75421d}
+:root[data-theme]{background:var(--base,black)}
+:root:is([data-theme=ocean],[data-theme=plum],[data-theme=amber]) main{background-image:linear-gradient(var(--tint),transparent 360px)}
+:root:is([data-theme=ocean],[data-theme=plum],[data-theme=amber]) :is(#menu,dialog,.eqCard,.entry.active,.home,.search,section:not(#karaoke)){background-color:var(--surface)}
+.vimHint{position:fixed;z-index:90;pointer-events:none;border:1px solid #fff3ae;border-radius:4px;padding:2px 5px;color:#271a04;background:linear-gradient(#fff0a1,#ffc958);font:800 13px/16px ui-monospace,monospace;box-shadow:0 2px 5px #0008}

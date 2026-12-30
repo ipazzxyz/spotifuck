@@ -1,7 +1,7 @@
 'use strict'
 
 const blockNames={
-  shortcuts:'Быстрый доступ',songs:'Музыка',mixes:'Плейлисты для вас',recent:'Недавно прослушано',
+  shortcuts:'Быстрый доступ',songs:'Музыка',mixes:'Мои плейлисты',recent:'Недавно прослушано',
   cover:'Обложка',next:'Далее',about:'О треке',filters:'Фильтры медиатеки',album:'Столбец «Альбом»',
   library:'Медиатека',right:'Правая панель',compact:'Компактные списки'
 }
@@ -11,6 +11,7 @@ function popup(anchor,items,kind='context'){
     if(!item)return '<hr>'
     if(typeof item==='string')return '<div class="menuLabel">'+esc(item)+'</div>'
     const [a,img,label,checked]=item
+    if(kind==='sort')return `<button role="menuitemradio" aria-checked="${checked}" data-a="${esc(a)}"><span>${esc(label)}</span>${checked?icon('check',17):''}</button>`
     const type=checked===undefined?'role="menuitem"':'role="menuitemcheckbox" aria-checked="'+checked+'"'
     return '<button '+type+' data-a="'+esc(a)+'">'+(img?icon(img,17):'')+'<span>'+esc(label)+'</span>'+
       (checked===undefined?'':'<i class="switch"></i>')+'</button>'
@@ -19,7 +20,7 @@ function popup(anchor,items,kind='context'){
   menu.scrollTop=0
   const r=anchor.getBoundingClientRect?anchor.getBoundingClientRect():anchor
   const w=menu.offsetWidth,h=menu.offsetHeight
-  const left=kind==='view'?r.right-w:r.left
+  const left=kind==='view'||kind==='sort'?r.right-w:r.left
   const y=r.bottom+(r.height?6:1)
   menu.style.left=Math.max(8,Math.min(innerWidth-w-8,left))+'px'
   menu.style.top=Math.max(8,Math.min(innerHeight-h-8,y+h>innerHeight&&r.top>h+8?r.top-h-5:y))+'px'
@@ -52,7 +53,7 @@ function viewMenu(anchor){
     'Вид',...options(['library','right','compact','filters','album']),
     null,'Главная',...options(['shortcuts','songs','mixes','recent']),
     null,'Сейчас играет',...options(['cover','next','about']),
-    null,['resetView','reset','Восстановить стандартный вид']
+    null,['go:settings','settings','Все настройки'],['resetView','reset','Восстановить стандартный вид']
   ],'view')
 }
 function toggleViewOption(key){
@@ -71,9 +72,10 @@ function toggleViewOption(key){
     for(const button of menu.querySelectorAll('[role=menuitemcheckbox]')){
       button.setAttribute('aria-checked',checked(button.dataset.a.split(':')[1]))
     }
-  }else if(!checked(key)&&key!=='compact')toast('Скрыто. Вернуть можно в меню «Вид»')
+  }else if(page!=='settings'&&!checked(key)&&key!=='compact')toast('Скрыто. Вернуть можно в настройках')
 }
 function trackItems(id,index){
+  if(selectedTracks.size>1&&selectedTracks.has(id))return [['editSelected','edit','Изменить метаданные · '+count(selectedTracks.size)],['clearSelection','close','Снять выделение']]
   const q=st.queue
   const upcoming=index>q.index
   const items=[]
@@ -89,16 +91,17 @@ function trackItems(id,index){
   items.push(null,['like:'+id,st.likes.includes(id)?'check':'add',st.likes.includes(id)?'Убрать из любимых':'Добавить в любимые'],
     ['create:'+id,'plus','Новый плейлист'],
     ...st.lists.map((p,i)=>['membership:'+i+':'+id,p.ids.includes(id)?'close':'plus',(p.ids.includes(id)?'Убрать из «':'Добавить в «')+p.name+'»']))
-  if(id.startsWith('l'))items.push(null,['forget:'+id,'trash','Убрать из медиатеки'])
+  if(id.startsWith('l'))items.push(null,['go:'+groupKey(byID[id],'artist'),'person','Перейти к исполнителю'],['go:'+groupKey(byID[id],'album'),'browse','Перейти к альбому'],['metadata:'+id,'edit','Изменить метаданные'],['forget:'+id,'trash','Убрать из медиатеки'])
   return items
 }
 function playlistItems(key){
   const l=lists[key],items=[]
   if(page!==key)items.push(['go:'+key,'list','Открыть'])
   if(l.ids.length)items.push(['listen:'+key,'play','Слушать'])
+  if(l.type)items.push(['editGroup:'+key,'edit',l.type==='artist'?'Изменить все треки исполнителя':'Изменить альбом и обложку'])
   if(key==='local')items.push(['choose','folder','Добавить музыку'])
   if(/^p\d+$/.test(key)){
-    items.push(['edit:'+key.slice(1),'edit','Переименовать'],['delete:'+key.slice(1),'trash','Удалить плейлист'])
+    items.push(['playlistCover:'+key,'edit','Изменить обложку'],['edit:'+key.slice(1),'edit','Переименовать'],['delete:'+key.slice(1),'trash','Удалить плейлист'])
   }
   return items
 }
@@ -108,7 +111,7 @@ function visibilityItem(key){
 }
 document.oncontextmenu=e=>{
   const target=e.target
-  if(!st||dialog.open||keyboardHelp.open||target.closest('input:not([type=range])'))return
+  if(!st||dialog.open||keyboardHelp.open||$('#metadata').open||target.closest('input:not([type=range]),.preferences'))return
   e.preventDefault()
   if(menu.contains(target))return
   const items=[]
