@@ -1,0 +1,4 @@
+/target
+/dist
+/.audio
+.DS_Store
