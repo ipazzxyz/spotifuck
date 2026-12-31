@@ -47,7 +47,7 @@ jobs:
           ./bundle.sh
           cd dist
           archive="Spotifuck-$version-macos-arm64.zip"
-          lipo -verify_arch arm64 Spotifuck.app/Contents/MacOS/spotifuck
+          lipo Spotifuck.app/Contents/MacOS/spotifuck -verify_arch arm64
           ditto -c -k --keepParent Spotifuck.app "$archive"
           ditto -x -k "$archive" "$RUNNER_TEMP/verify"
           codesign --verify --strict --verbose "$RUNNER_TEMP/verify/Spotifuck.app"
