@@ -153,7 +153,7 @@ fn local_formats() {
 fn layout_is_persistent_and_independent_from_music() {
     let path = std::env::temp_dir().join(format!("spotifuck-{}.json", rand::random::<u64>()));
     let mut app = App::new(path.clone());
-    let layout = json!({"left":356,"right":280,"collapsed":true,"panel":"queue","hidden":["recent","about"],"compact":true,"theme":"ocean","vim":true});
+    let layout = json!({"left":356,"right":280,"collapsed":true,"panel":"queue","hidden":["recent","about"],"compact":true,"theme":"ocean","vim":true,"tray":false,"no_motion":true});
     assert!(
         app.update(&json!({"cmd":"layout","layout":layout}))
             .is_none()
@@ -401,4 +401,167 @@ fn system_transport_commands() {
     }
     assert!(app.audio.sink.is_none());
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn legacy_tracks_gain_tags_without_overwriting_local_edits() {
+    let dir = std::env::temp_dir().join(format!("legacy-{}", rand::random::<u64>()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("library.json");
+    let file = dir.join("song.wav");
+    fs::copy("demo/0.wav", &file).unwrap();
+    let patch:library::Patch=serde_json::from_value(json!({"tags":{"genre":"Rock; Indie","albumArtist":"Group","composer":"Writer","track":"2","date":"2024","comment":"Test"}})).unwrap();
+    library::write_tags(&file, &patch, None).unwrap();
+    let tags = library::read_extra(&file).unwrap();
+    for (key, value) in &patch.tags {
+        assert_eq!(&tags[key], value)
+    }
+    fs::write(&path,json!({"tracks":[{"id":"l1","artist":"local","title":"local","album":"Album","path":file,"seconds":23,"art":""}]}).to_string()).unwrap();
+    let mut app = App::new(path.clone());
+    app.update(&json!({"cmd":"init"}));
+    app.update(&json!({"cmd":"metadata","id":"l1","tags":{"composer":"Local edit"}}));
+    for _ in 0..200 {
+        app.update(&json!({"cmd":"tick"}));
+        if app.index_job.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let reloaded = App::new(path);
+    let song = &reloaded.lib.tracks[0];
+    assert!(song.indexed);
+    assert_eq!(song.title, "local");
+    assert_eq!(song.tags["composer"], "Local edit");
+    assert_eq!(song.tags["genre"], "Rock; Indie");
+    assert!(song.tags.contains_key("rate"));
+    let clear: library::Patch = serde_json::from_value(json!({"tags":{"genre":""}})).unwrap();
+    library::write_tags(&file, &clear, None).unwrap();
+    let tags = library::read_extra(&file).unwrap();
+    assert!(!tags.contains_key("genre"));
+    assert_eq!(tags["composer"], "Writer");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn managed_folders_rescan_without_duplicates_or_data_loss() {
+    fn finish(app: &mut App) {
+        for _ in 0..500 {
+            if app.scan.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.update(&json!({"cmd":"tick"}));
+        }
+        panic!("scan timed out")
+    }
+    let dir = std::env::temp_dir().join(format!("folders-{}", rand::random::<u64>()));
+    let file = dir.join("library.json");
+    let music = dir.join("Music");
+    let child = music.join("Nested");
+    fs::create_dir_all(&child).unwrap();
+    fs::copy("demo/0.wav", child.join("a.wav")).unwrap();
+    let mut app = App::new(file.clone());
+    let state = app
+        .update(&json!({"cmd":"addFolders","paths":[music,music,child]}))
+        .unwrap();
+    assert_eq!(state["state"]["scanning"], true);
+    assert_eq!(app.lib.folders.len(), 2);
+    finish(&mut app);
+    assert_eq!(app.lib.tracks.len(), 1);
+    let id = app.lib.tracks[0].id.clone();
+    app.update(&json!({"cmd":"list","name":"Mix","id":id}));
+    app.update(&json!({"cmd":"metadata","id":id,"title":"Edited"}));
+    fs::copy("demo/1.wav", music.join("b.wav")).unwrap();
+    app.update(&json!({"cmd":"rescan"}));
+    finish(&mut app);
+    assert_eq!(app.lib.tracks.len(), 2);
+    app.update(&json!({"cmd":"removeFolder","n":0}));
+    fs::copy("demo/2.wav", music.join("ignored.wav")).unwrap();
+    fs::copy("demo/3.wav", child.join("c.wav")).unwrap();
+    let mut app = App::new(file.clone());
+    finish(&mut app);
+    assert_eq!(app.lib.tracks.len(), 3);
+    assert_eq!(app.lib.tracks[0].title, "Edited");
+    assert_eq!(app.lib.lists[0].ids, [id]);
+    assert!(music.join("b.wav").exists());
+    app.update(&json!({"cmd":"removeFolder","n":0}));
+    let app = App::new(file);
+    assert!(app.lib.folders.is_empty() && app.scan.is_none());
+    assert_eq!(app.lib.tracks.len(), 3);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn commons_import_checks_audio_and_never_replaces_files() {
+    let root = std::env::temp_dir().join(format!("commons-{}", rand::random::<u64>()));
+    fs::create_dir(&root).unwrap();
+    let library = root.join("library.json");
+    let mut app = App::new(library.clone());
+    let stage = root.join(".temp.wav");
+    let dest = root.join("Commons-123.wav");
+    let request = json!({"cmd":"importCommons","stage":stage,"path":dest,
+        "item":{"id":"123","title":"Sample","artist":"Test"}});
+    fs::write(&stage, b"not audio").unwrap();
+    assert!(app.update(&request).unwrap()["tracks"].is_null());
+    assert!(!dest.exists());
+    fs::copy("demo/0.wav", &stage).unwrap();
+    fs::write(&dest, b"existing").unwrap();
+    assert!(app.update(&request).unwrap()["tracks"].is_null());
+    assert_eq!(fs::read(&dest).unwrap(), b"existing");
+    fs::remove_file(&dest).unwrap();
+    let response = app.update(&request).unwrap();
+    assert_eq!(response["tracks"][0]["tags"]["commonsId"], "123");
+    assert_eq!(response["tracks"][0]["title"], "Sample");
+    assert_eq!(
+        response["state"]["queue"]["ids"][0],
+        response["tracks"][0]["id"]
+    );
+    app.update(&request);
+    fs::remove_file(stage).unwrap();
+    let concurrent = library::scan(vec![dest.clone()], Default::default(), &root);
+    let (tx, result) = mpsc::channel();
+    tx.send(concurrent).ok().unwrap();
+    app.scan = Some(ScanJob {
+        result,
+        one_time: false,
+        automatic: false,
+    });
+    app.update(&json!({"cmd":"tick"}));
+    assert_eq!(app.lib.tracks.len(), 1);
+    assert_eq!(fs::read(dest).unwrap(), fs::read("demo/0.wav").unwrap());
+    assert_eq!(App::new(library).lib.tracks.len(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn aliases_survive_restart_and_leave_file_credits_untouched() {
+    let dir = std::env::temp_dir().join(format!("aliases-{}", rand::random::<u64>()));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("sample.wav");
+    fs::copy("demo/0.wav", &file).unwrap();
+    let db = dir.join("library.json");
+    let mut app = App::new(db.clone());
+    let track = library::read_track(file.clone(), &dir).unwrap();
+    let id = track.id.clone();
+    app.lib.tracks.push(track);
+    let response=app.update(&json!({"cmd":"metadata","ids":[id],"artists":{(id.clone()):"Main; Friend feat. Guest"},"write":true})).unwrap();
+    assert!(response["editError"].is_null(), "{response}");
+    let before = fs::read(&file).unwrap();
+    let pairs = json!([["Friend", "Guest"]]);
+    let response = app.update(&json!({"cmd":"aliases","pairs":pairs})).unwrap();
+    assert_eq!(response["aliases"], pairs);
+    let mut restored = App::new(db.clone());
+    assert_eq!(
+        restored.update(&json!({"cmd":"init"})).unwrap()["aliases"],
+        pairs
+    );
+    assert_eq!(restored.lib.tracks[0].artist, "Main; Friend feat. Guest");
+    restored.update(&json!({"cmd":"aliases","pairs":[]}));
+    assert!(App::new(db).lib.aliases.is_empty());
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert_eq!(
+        library::read_track(file, &dir).unwrap().artist,
+        "Main; Friend feat. Guest"
+    );
+    fs::remove_dir_all(dir).unwrap();
 }

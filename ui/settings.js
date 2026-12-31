@@ -56,8 +56,10 @@ function settingsContent(){
     </div>
     <h2>Интерфейс</h2>
     ${preferenceRow('Цветовая схема',modeButton('theme','Цветовая схема'))}
+    ${preferenceRow('Трек в строке меню','<button role="switch" aria-label="Трек в строке меню" data-a="tray"><i class="switch"></i></button>','Дополнительное меню с названием трека. Системное управление macOS работает всегда.')}
     ${preferenceRow('Режим Vim','<button role="switch" aria-label="Режим Vim" data-a="vim"><i class="switch"></i></button>','F — подсказки для нажатия, J и K — прокрутка, Shift H и Shift L — назад и вперёд. Все команды в справке ⌘ /')}
     <h2>Панели</h2>
+    ${preferenceRow('Плавные переходы','<button role="switch" aria-label="Анимация панелей и страниц" data-a="motion"><i class="switch"></i></button>','Для панелей и страниц. Учитывает настройку macOS «Уменьшение движения».')}
     ${panelRows('left','Медиатека')}
     ${panelRows('right','Правая панель')}
     <p class="prefNote">Ширина панелей подстраивается под размер окна. Двойной щелчок по границе возвращает автоматическую ширину.</p>
@@ -69,9 +71,29 @@ function settingsContent(){
     <h2>Сейчас играет</h2>
     ${['cover','next','about'].map(k=>switchRow(k)).join('')}
     <div class="prefReset"><button data-a="resetView">${icon('reset',16)}Восстановить стандартный вид</button></div>
+    <h2 id="searchOptions">Поиск</h2>
+    ${preferenceRow('Онлайн-поиск','<button role="switch" aria-label="Онлайн-поиск" data-a="findSource:offline"><i class="switch"></i></button>','После паузы при вводе запрос отправляется в выбранные каталоги. Для страницы исполнителя используется его имя.')}
+    ${Object.entries(typeof sources==='undefined'?{}:sources).map(([key,label])=>preferenceRow(label,`<button role="switch" aria-label="${label}" data-source="${key}" data-a="findSource:${key}"><i class="switch"></i></button>`,{songs:'Фотографии, дискография и популярные треки',mb:'Сведения о записях и ссылки',apple:'Магазин и цены',free:'Записи CC0 с Wikimedia Commons'}[key])).join('')}
+    <h2>Загрузки</h2>
+    ${preferenceRow('Папка для скачанных записей','<button class="prefAction" data-a="downloadFolder">Выбрать папку</button>','<span id="downloadPath"></span>')}
+    <p class="prefNote">Кнопка «Скачать» доступна после проверки лицензии на Wikimedia Commons. Записи CC0 сохраняются в исходном формате и сразу попадают в медиатеку.</p>
+    <h2>Исполнители</h2>
+    ${preferenceRow('Псевдонимы','<button class="prefAction" data-a="aliases">Объединить исполнителей</button>','Общие страницы, поиск и статистика для разных вариантов имени.')}
     <h2>Музыка на этом Mac</h2>
+    <p class="prefNote">При запуске Spotifuck ищет новые треки в этих папках и подпапках. Если убрать папку из списка, файлы и добавленные треки останутся на месте.</p>
+    <div id="musicFolders"></div>
+    <div class="prefButtons">
+      <button class="prefAction" data-a="chooseFolders">${icon('plus',16)}Добавить папку</button>
+      <button class="prefAction" data-a="rescan"></button>
+    </div>
     ${preferenceRow('Локальные файлы','<button class="prefAction" data-a="choose">Добавить музыку</button>','<span id="collectionSize"></span>')}
     <button class="prefLink" data-a="go:help">Справка Spotifuck ${icon('forward',14)}</button>`
+}
+function folderRows(folders,scanning){
+  return folders.map((path,n)=>`<div class="prefRow musicFolder">
+    ${icon('folder',21)}<div><strong>${esc(path.split('/').pop()||path)}</strong><small>${esc(path)}</small></div>
+    <button data-a="removeFolder:${n}" title="Убрать из сканирования" aria-label="Убрать ${esc(path)} из сканирования" ${scanning?'disabled':''}>${icon('minus',18)}</button>
+  </div>`).join('')||'<small>Папки для сканирования пока не выбраны</small>'
 }
 function showCrossfade(input,seconds){
   input.value=seconds
@@ -88,9 +110,18 @@ function syncPreferences(){
     const key=toggle.dataset.option
     toggle.setAttribute('aria-checked',String(checked(key)))
   }
+  if(typeof discovery!=='undefined'){
+    main.querySelector('[data-a="findSource:offline"]').setAttribute('aria-checked',String(!discovery.offline))
+    for(const button of main.querySelectorAll('[data-source]')){
+      button.disabled=discovery.offline
+      button.setAttribute('aria-checked',String(enabled(button.dataset.source)))
+    }
+  }
   syncMode('left',sizes.noLibrary?'hidden':sizes.mini?'mini':'full')
   syncMode('right',panel)
   syncMode('theme',prefs.theme||'classic')
+  main.querySelector('[data-a=motion]').setAttribute('aria-checked',String(!prefs.no_motion))
+  main.querySelector('[data-a=tray]').setAttribute('aria-checked',String(prefs.tray))
   main.querySelector('[data-a=vim]').setAttribute('aria-checked',String(prefs.vim))
   for(const edge of ['left','right']){
     const row=main.querySelector('[data-width='+edge+']')
@@ -155,7 +186,7 @@ function helpContent(){
       <p>Последняя ручная настройка доступна в списке пресетов как «Свой». Сброс выравнивает все полосы и сохраняет вашу кривую в этом списке.</p>
       <button class="prefLink" data-a="go:settings">Открыть настройки ${icon('forward',14)}</button></details>
     <details><summary>Как добавить свою коллекцию?</summary>
-      <p>Перетащите папку из Finder в окно плеера. Spotifuck прочитает и вложенные папки. Повторный импорт пропустит уже знакомые пути.</p>
+      <p>Перетащите папку из Finder в окно плеера. Spotifuck прочитает и вложенные папки. Повторный импорт пропустит уже знакомые пути. Для регулярной проверки добавьте папки в настройках в разделе «Музыка на этом Mac».</p>
       <p>Поддерживаются MP3, FLAC, WAV, M4A (AAC и ALAC), Ogg Vorbis и AIFF без DRM.</p></details>
     <details><summary>Можно ли подключить Spotify?</summary>
       <p>Spotifuck — независимый плеер для локальных файлов. Подключить аккаунт Spotify или импортировать музыку из его каталога нельзя.</p></details>
@@ -184,6 +215,13 @@ function renderPreferencesPage(){
   }
   if(settings){
     syncPreferences()
+    $('#downloadPath').textContent=typeof downloadPath==='string'?downloadPath:'~/Music/Spotifuck'
+    const folders=st.folders||[]
+    $('#musicFolders').innerHTML=folderRows(folders,st.scanning)
+    $('[data-a=chooseFolders]').disabled=!!st.scanning
+    const refresh=$('[data-a=rescan]')
+    refresh.disabled=!!st.scanning||!folders.length
+    refresh.innerHTML=icon('reset',16)+(st.scanning?'Сканирование…':'Обновить медиатеку')
     const minutes=Math.floor(tracks.reduce((total,t)=>total+t.seconds,0)/60)
     const duration=(minutes>=60?Math.floor(minutes/60)+' ч ':'')+minutes%60+' мин'
     $('#collectionSize').textContent=count(tracks.length)+(minutes?' · '+duration:'')

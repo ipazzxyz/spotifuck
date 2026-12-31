@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn-images.dzcdn.net; base-uri 'none'">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="settings.css">
 <script defer src="icons.js"></script>
@@ -10,12 +10,16 @@
 <script defer src="playback.js"></script>
 <script defer src="app.js"></script>
 <script defer src="collection.js"></script>
+<script defer src="credits.js"></script>
 <script defer src="menus.js"></script>
 <script defer src="equalizer.js"></script>
 <script defer src="settings.js"></script>
 <script defer src="tracks.js"></script>
 <script defer src="lyrics.js"></script>
 <script defer src="vim.js"></script>
+<script defer src="catalog.js"></script>
+<script defer src="stats.js"></script>
+<link rel="stylesheet" href="stats.css">
 <title>Spotifuck</title>
 </head>
 <body>
@@ -25,7 +29,7 @@
     <button class="home" data-a="home" title="Главная"></button>
     <div class="search"><button data-a="focus" title="Поиск (⌘ K)"></button><input id="query" placeholder="Что хочешь включить?" aria-label="Поиск музыки" autocomplete="off"><button data-a="browse" title="Обзор"></button></div>
   </div>
-  <div class="account"><button data-a="choose" class="white"></button><button class="viewButton" data-a="view" aria-label="Настроить вид" title="Настроить вид" aria-haspopup="menu"></button><button class="profile" data-a="settings" title="Настройки и справка" aria-haspopup="menu"></button></div>
+  <div class="account"><button data-a="choose" class="white"></button><button class="viewButton" data-a="view" aria-label="Настроить вид" title="Настроить вид" aria-haspopup="menu"></button><button class="profile" data-a="settings" title="Профиль, статистика и настройки" aria-haspopup="menu"></button></div>
 </header>
 <div id="workspace">
   <aside id="library"></aside>
@@ -56,18 +60,42 @@
 </footer>
 <div id="menu" role="menu" hidden></div>
 <dialog id="playlistDialog"><form><h2></h2><input placeholder="Название плейлиста" maxlength="100"><div><button type="button" data-a="cancel">Отмена</button><button class="green">Сохранить</button></div></form></dialog>
+<dialog id="aliases" aria-labelledby="aliasTitle"><form>
+  <div class="metaHead"><h2 id="aliasTitle">Объединить исполнителей</h2><button type="button" id="closeAliases" aria-label="Закрыть"></button></div>
+  <p>Укажите два имени одного исполнителя. Треки и статистика соберутся под основным именем. Теги файлов останутся прежними.</p>
+  <div class="aliasInputs">
+    <div><label for="aliasFrom">Псевдоним или другая страница</label><input id="aliasFrom" autocomplete="off" placeholder="Другое имя"></div>
+    <div><label for="aliasTo">Основное имя</label><input id="aliasTo" autocomplete="off" placeholder="Исполнитель"></div>
+  </div>
+  <div id="aliasList"></div>
+  <small id="aliasError" role="alert"></small>
+  <div class="aliasButtons"><button id="cancelAliases" type="button">Отмена</button><button class="green">Сохранить</button></div>
+</form></dialog>
 <dialog id="metadata" aria-labelledby="editorTitle"><form>
-  <h2 id="editorTitle">Изменить метаданные</h2>
+  <div class="metaHead"><h2 id="editorTitle">Изменить метаданные</h2><button type="button" id="cancelEdit" title="Закрыть" aria-label="Закрыть"></button></div>
   <small id="editScope"></small>
-  <div class="coverEdit"><div id="coverPreview"></div><label>Выбрать обложку<input id="coverFile" type="file" accept="image/jpeg,image/png,image/webp"></label><button type="button" id="undoCover" hidden>Отменить</button></div>
-  <button type="button" id="autoCover" hidden>Вернуть обложку первого трека</button>
-  <label>Название<input name="title"></label>
-  <label>Исполнитель<input name="artist"></label>
-  <label>Альбом<input name="album"></label>
-  <label><input type="checkbox" name="write"> Записать изменения в исходные файлы</label>
-  <small>Без галочки изменения сохранятся только в Spotifuck.</small>
+  <div class="metaBody">
+    <div class="coverEdit">
+      <label id="coverPicker"><span id="coverPreview"></span><span class="coverPrompt">Изменить обложку</span><input id="coverFile" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Выбрать обложку"></label>
+      <button type="button" id="undoCover" hidden>Отменить замену</button>
+      <button type="button" id="autoCover" hidden>Вернуть обложку первого трека</button>
+    </div>
+    <div class="metaFields">
+      <div id="tagTabs" aria-label="Разделы редактора">
+        <button type="button" class="chip" data-tag="main">Основное</button>
+        <button type="button" class="chip" data-tag="credits">Авторы</button>
+        <button type="button" class="chip" data-tag="extra">Детали</button>
+        <button type="button" class="chip" data-tag="file">Файлы</button>
+      </div>
+      <div id="tagGrid"></div>
+      <div id="fileInfo" hidden><div></div></div>
+    </div>
+  </div>
   <p role="alert"></p>
-  <div><button type="button" id="cancelEdit">Отмена</button><button class="green">Сохранить</button></div>
+  <div class="metaFoot">
+    <label class="writeTags"><input type="checkbox" name="write"><i class="switch"></i><span>Записать в файлы<small>Выключено — только в медиатеку</small></span></label>
+    <button class="green">Сохранить</button>
+  </div>
 </form></dialog>
 <dialog id="shortcuts" aria-labelledby="shortcutsTitle">
   <div class="shortcutTitle">
@@ -99,5 +127,6 @@
     <dt>Поиск и справка</dt><dd><kbd>/</kbd> <kbd>?</kbd></dd>
   </dl>
 </dialog>
+<div id="swipeHint" aria-hidden="true" hidden></div>
 <div id="toast" role="status" hidden></div>
 </body></html>

@@ -9,7 +9,7 @@ function harness(width){
   const context={
     page:'settings', innerWidth:width, window:{addEventListener(){}},
     main:{addEventListener(key,fn){events[key]=fn},querySelector(){return null}},
-    document:{querySelector(){return {classList:{toggle(){}},style:{setProperty(){}},setAttribute(){},getAttribute(){}}}},
+    document:{querySelector(){return {classList:{toggle(){},add(){},remove(){}},style:{setProperty(){}},setAttribute(){},getAttribute(){}}}},
     detail:{},menu:{hidden:true},dialog:{},keyboardHelp:{},st:{},tracks:[],
     render(){context.applyView()},renderDetail(){},observeArt(){},icon:k=>k,btn:()=>'',esc:s=>s,
     send(cmd,msg){assert.equal(cmd,'layout');writes.push(msg.layout)},
@@ -118,4 +118,35 @@ test('crossfade shows seconds while dragging and saves on release',()=>{
     events.change({target})
   }
   assert.deepEqual(sent,[['crossfade',0],['crossfade',5],['crossfade',12]])
+})
+
+test('folder settings expose add, refresh and remove actions and lock during scans',()=>{
+  const {context:c}=harness(1400)
+  assert.match(c.settingsContent(),/data-a="chooseFolders"/)
+  assert.match(c.settingsContent(),/data-a="rescan"/)
+  const folders=['/Volumes/Music/Albums']
+  assert.match(c.folderRows(folders,false),/data-a="removeFolder:0"/)
+  assert.match(c.folderRows(folders,true),/disabled/)
+  assert.match(c.folderRows([],false),/пока не выбраны/)
+})
+
+test('panel transitions honor preferences, reduced motion and manual resizing',()=>{
+  const {context:c}=harness(1400)
+  const transitions=[]
+  c.transitions=transitions
+  vm.runInContext(`
+    workspace.animate=(frames)=>{transitions.push(frames);return {cancel(){}}}
+    const reducedMotion={matches:false}
+    const a={left:300,right:0},b={left:300,right:300}
+    slidePanels(a,b)
+    prefs.no_motion=true
+    slidePanels(b,a)
+    prefs.no_motion=false
+    reducedMotion.matches=true
+    slidePanels(a,b)
+    reducedMotion.matches=false
+    slidePanels(b,{...b,right:305})
+  `,c)
+  assert.equal(transitions.length,1)
+  assert.match(transitions[0][1].gridTemplateColumns,/8px 300px$/)
 })

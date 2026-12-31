@@ -91,14 +91,14 @@ function trackItems(id,index){
   items.push(null,['like:'+id,st.likes.includes(id)?'check':'add',st.likes.includes(id)?'Убрать из любимых':'Добавить в любимые'],
     ['create:'+id,'plus','Новый плейлист'],
     ...st.lists.map((p,i)=>['membership:'+i+':'+id,p.ids.includes(id)?'close':'plus',(p.ids.includes(id)?'Убрать из «':'Добавить в «')+p.name+'»']))
-  if(id.startsWith('l'))items.push(null,['go:'+groupKey(byID[id],'artist'),'person','Перейти к исполнителю'],['go:'+groupKey(byID[id],'album'),'browse','Перейти к альбому'],['metadata:'+id,'edit','Изменить метаданные'],['forget:'+id,'trash','Убрать из медиатеки'])
+  if(id.startsWith('l'))items.push(null,...credits(byID[id]).names.map(name=>['go:'+artistKey(name),'person','Перейти к '+name]),['go:'+groupKey(byID[id],'album'),'browse','Перейти к альбому'],['metadata:'+id,'edit','Изменить метаданные'],['forget:'+id,'trash','Убрать из медиатеки'])
   return items
 }
 function playlistItems(key){
   const l=lists[key],items=[]
   if(page!==key)items.push(['go:'+key,'list','Открыть'])
   if(l.ids.length)items.push(['listen:'+key,'play','Слушать'])
-  if(l.type)items.push(['editGroup:'+key,'edit',l.type==='artist'?'Изменить все треки исполнителя':'Изменить альбом и обложку'])
+  if(l.type)items.push(['editGroup:'+key,'edit',l.type==='genre'?'Изменить треки жанра':l.type==='artist'?'Изменить все треки исполнителя':'Изменить альбом и обложку'])
   if(key==='local')items.push(['choose','folder','Добавить музыку'])
   if(/^p\d+$/.test(key)){
     items.push(['playlistCover:'+key,'edit','Изменить обложку'],['edit:'+key.slice(1),'edit','Переименовать'],['delete:'+key.slice(1),'trash','Удалить плейлист'])
@@ -114,6 +114,8 @@ document.oncontextmenu=e=>{
   if(!st||dialog.open||keyboardHelp.open||$('#metadata').open||target.closest('input:not([type=range]),.preferences'))return
   e.preventDefault()
   if(menu.contains(target))return
+  const hit=target.closest('[data-found]')
+  if(hit)return sourceMenu({left:e.clientX,top:e.clientY,bottom:e.clientY},shown[Number(hit.dataset.found)])
   const items=[]
   const track=target.closest('[data-a^="start:"]'),queued=target.closest('[data-a^="jump:"]')
   const group=target.closest('[data-a^="go:"]')
@@ -131,17 +133,16 @@ document.oncontextmenu=e=>{
   if(block&&(!target.closest('.homeBlock')||!tab))layout.push(visibilityItem(block))
   if(grip)layout.push(['resetWidth:'+grip.dataset.edge,'reset','Сбросить ширину панели'])
   if(side.contains(target)||grip===grips.left){
-    if(!items.length)items.push(['create','plus','Создать плейлист'],['choose','folder','Добавить музыку'])
+    if(!items.length&&!grip)layout.push(['create','plus','Создать плейлист'],['choose','folder','Добавить музыку'])
     layout.push(['collapse','lib',sizes.mini?'Развернуть медиатеку':'Свернуть медиатеку'],visibilityItem('library'),visibilityItem('filters'))
   }
   if(detail.contains(target)||grip===grips.right){
     layout.push([panel==='now'?'queue':'now',panel==='now'?'queue':'now',panel==='now'?'Открыть очередь':'Сейчас играет'],['hide','close','Закрыть панель'])
   }
-  if(target.closest('.rows'))layout.push(visibilityItem('album'))
-  if(target.closest('.rows,#library,#detail'))layout.push(['visibility:compact','compact',prefs.compact?'Обычные списки':'Компактные списки'])
-  if(!items.length&&!layout.length)layout.push(visibilityItem('library'),visibilityItem('right'),['resetView','reset','Сбросить вид'])
-  if(items.length)items.push(null)
-  popup({left:e.clientX,top:e.clientY,bottom:e.clientY},[...items,...layout,['view','layout','Настроить вид']])
+  if(target.closest('.rows .heading'))layout.push(['column:genre','',trackSort==='genre'?(descending?'По жанру ↑':'По жанру ↓'):'По жанру'],visibilityItem('album'))
+  const entries=items.length?items:layout
+  if(!entries.length){menu.hidden=true;return}
+  popup({left:e.clientX,top:e.clientY,bottom:e.clientY},entries)
 }
 document.addEventListener('scroll',e=>{
   if(!menu.hidden&&menu.dataset.kind!=='view'&&e.target!==menu&&!menu.contains(e.target))menu.hidden=true

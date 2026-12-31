@@ -18,7 +18,7 @@ function fitPanels(width,prefs,showRight){
   return {left,right,mini,autoMini,maxLeft,maxRight,noLibrary}
 }
 function defaults(){
-  return {left:null,right:null,collapsed:false,compact:false,hidden:[],theme:'classic',vim:false}
+  return {left:null,right:null,collapsed:false,compact:false,hidden:[],theme:'classic',vim:false,tray:false,no_motion:false}
 }
 let prefs=defaults(),panel='',sizes,drag
 const workspace=document.querySelector('#workspace')
@@ -53,10 +53,38 @@ function togglePanel(key){
   observeArt()
   saveView()
 }
+let panelTransition=null
+function gridTracks(view){
+  return `${view.left}px ${view.left?8:0}px minmax(0,1fr) ${view.right?8:0}px ${view.right}px`
+}
+function slidePanels(before,after){
+  if(!before||!workspace.animate)return
+  const changed=before.mini!==after.mini||before.noLibrary!==after.noLibrary||!!before.right!==!!after.right
+  if(!changed&&before.left===after.left&&before.right===after.right)return
+  if(panelTransition){
+    panelTransition.onfinish=null
+    panelTransition.cancel()
+    panelTransition=null
+    workspace.classList.remove('sliding','slideRight')
+  }
+  if(!changed||drag||prefs.no_motion||reducedMotion.matches)return
+  workspace.classList.add('sliding')
+  workspace.classList.toggle('slideRight',!!before.right||!!after.right)
+  panelTransition=workspace.animate([{gridTemplateColumns:gridTracks(before)},{gridTemplateColumns:gridTracks(after)}],
+    {duration:230,easing:'cubic-bezier(.22,.75,.22,1)'})
+  panelTransition.onfinish=()=>{
+    panelTransition=null
+    workspace.classList.remove('sliding','slideRight')
+    if(!panel)detail.innerHTML=''
+    if(page==='home'||page==='mixes')refreshWidths()
+  }
+}
 function applyView(){
   if(document.documentElement)document.documentElement.dataset.theme=prefs.theme||"classic"
   syncPanelButtons()
+  const before=sizes
   sizes=fitPanels(innerWidth,prefs,!!panel)
+  slidePanels(before,sizes)
   workspace.classList.toggle('open',!!panel)
   workspace.classList.toggle('noLibrary',sizes.noLibrary)
   document.querySelector('#showLibrary').hidden=!sizes.noLibrary

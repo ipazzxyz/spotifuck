@@ -1,0 +1,43 @@
+.listening{max-width:1080px;margin:auto;padding-top:20px}
+.statsTitle,.statsTabs,.statsDates,.recapFoot,.recapBody,.storySteps,.listenChart,.listenAxis{display:flex;align-items:center;gap:8px}
+.statsTitle,.recapBody,.listenAxis{justify-content:space-between}
+.statsTitle h1{font-size:clamp(28px,6cqw,42px);letter-spacing:-.04em;margin:8px 0 18px}
+.statsTabs{flex-wrap:wrap}
+.statsDates{font-size:13px;color:var(--dim);margin:10px 0}
+.statsDates button,.statsTitle button{width:30px;height:30px;border-radius:50%}
+.statsDates button:disabled{opacity:.25;cursor:default}
+.recap{border-radius:16px;background:radial-gradient(ellipse at 115% 150%,#daff86 0 40%,transparent 40.2%),#ae9aff;color:#170e32;padding:16px clamp(16px,4cqw,40px) 24px}
+.recap.tone1{background:radial-gradient(ellipse at 115% 150%,#ffabce 0 40%,transparent 40.2%),#ff865d;color:#39131d}
+.recap.tone2{background:radial-gradient(ellipse at 115% 150%,#c9b0ff 0 40%,transparent 40.2%),#86e8c1;color:#032f22}
+.storySteps button{height:20px;flex:1;background:linear-gradient(currentColor,currentColor) center/100% 3px no-repeat;color:inherit;opacity:.24}
+.storySteps button.active,.storySteps button:hover{opacity:1}
+.recapBody{gap:6%;padding:20px 0}
+.recapBody>div:first-child{min-width:0}
+.recapBody h2{font-size:clamp(28px,7cqw,78px);font-weight:900;line-height:1.04;letter-spacing:-.055em;overflow-wrap:anywhere;margin:12px 0;color:inherit}
+.recapBody p{margin:0;font-weight:600;overflow-wrap:anywhere}
+.recapBody .art,.recapBody .record{width:25%;transform:rotate(7deg);box-shadow:0 10px 22px #0003}
+.recapBody .record{flex:none;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,#fff 2%,#ff613f 2.5% 29%,transparent 30%),repeating-radial-gradient(circle,#181522 0 3px,#292633 4px 5px)}
+.recapFoot button{color:inherit;background:#ffffff59;border-radius:50%;height:38px;width:38px}
+.recapFoot .playTop{width:auto;border-radius:30px;padding:0 16px;margin-right:auto;background:#111;color:white;font-weight:700}
+.recapFoot button:hover{transform:scale(1.05)}
+.listenNumbers,.rankGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0}
+.listenNumbers div{background:#ffffff0b;padding:16px;border-radius:10px;color:var(--dim);overflow-wrap:anywhere}
+.listenNumbers strong{display:block;color:white;font-size:clamp(22px,5cqw,36px);margin-bottom:4px}
+.listenChart{align-items:flex-end;height:116px;gap:clamp(2px,1cqw,8px);margin:16px 0 8px}
+.listenChart i{flex:1;background:var(--green);border-radius:4px 4px 0 0}
+.listenChart i:hover{background:white}
+.listenAxis,.statsNote{color:var(--dim);font-size:12px;line-height:1.6}
+.rankGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.rankGrid h2{margin-bottom:10px}
+.rankItem{display:grid;grid-template-columns:16px 40px minmax(0,1fr) auto;gap:10px;width:100%;padding:7px 4px;text-align:left;border-radius:6px}
+.rankItem .art{width:40px}
+.rankItem b{color:white;font-weight:550}
+.rankItem time{font-size:12px}
+.rankItem:enabled:hover{background:#ffffff12}
+@container(max-width:700px){.rankGrid{grid-template-columns:minmax(0,1fr)}}
+@container(max-width:490px){
+  .listenNumbers{gap:5px}.listenNumbers div{padding:10px 4px;font-size:11px;text-align:center}
+  .statsTabs{gap:4px}.statsTabs .chip{font-size:12px;padding:0 9px}
+  .recapFoot .playTop{padding:0 10px;font-size:12px}
+  .statsDates{font-size:11px;gap:3px}
+}

@@ -2,6 +2,7 @@ mod equalizer;
 mod layout;
 mod library;
 mod player;
+mod stats;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use library::{Import, Library, Playlist};
 use player::{Audio, Queue};
@@ -24,13 +25,21 @@ struct TagJob {
     ids: std::collections::HashSet<String>,
     result: Receiver<Vec<String>>,
 }
+type IndexResult = std::collections::HashMap<String, library::Tags>;
+struct ScanJob {
+    result: Receiver<Import>,
+    one_time: bool,
+    automatic: bool,
+}
 struct App {
+    stats: stats::Stats,
+    index_job: Option<Receiver<IndexResult>>,
     tags: Option<TagJob>,
     lib: Library,
     file: PathBuf,
     audio: Audio,
     queue: Queue,
-    scan: Option<Receiver<Import>>,
+    scan: Option<ScanJob>,
     readonly: bool,
 }
 impl App {
@@ -38,6 +47,8 @@ impl App {
         let loaded = Library::load(&file);
         let readonly = loaded.is_err();
         let mut app = Self {
+            stats: stats::Stats::load(&file),
+            index_job: None,
             tags: None,
             lib: loaded.unwrap_or_default(),
             file,
@@ -49,8 +60,24 @@ impl App {
         app.lib.crossfade = app.lib.crossfade.min(12);
         app.lib.equalizer = app.lib.equalizer.normalized();
         app.audio.equalizer.set(app.lib.equalizer);
+        if !app.readonly && !app.lib.folders.is_empty() {
+            app.start_scan(app.lib.folders.clone(), false, true);
+        }
         app.default_queue();
         app
+    }
+    fn start_scan(&mut self, paths: Vec<PathBuf>, one_time: bool, automatic: bool) {
+        let known = self.lib.tracks.iter().map(|t| t.path.clone()).collect();
+        let covers = self.file.with_file_name("covers");
+        let (tx, result) = mpsc::channel();
+        self.scan = Some(ScanJob {
+            result,
+            one_time,
+            automatic,
+        });
+        std::thread::spawn(move || {
+            let _ = tx.send(library::scan(paths, known, &covers));
+        });
     }
     fn default_queue(&mut self) {
         let order: Vec<_> = self.lib.tracks.iter().map(|t| t.id.clone()).collect();
@@ -82,9 +109,17 @@ impl App {
             self.audio.stop();
             return Err(err);
         }
+        self.stats.begin(track);
         self.lib.recent.retain(|i| i != id);
         self.lib.recent.insert(0, id.into());
         self.lib.recent.truncate(50);
+        Ok(())
+    }
+    fn seek_track(&mut self, seconds: f64) -> Result<(), String> {
+        self.audio.seek(seconds)?;
+        if let Some(s) = &self.audio.sink {
+            self.stats.reposition(s.get_pos().as_millis() as u64);
+        }
         Ok(())
     }
     fn advance(&mut self, back: bool, ended: bool) -> Result<(), String> {
@@ -95,7 +130,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|s| s.get_pos().as_secs() >= 3)
         {
-            return self.audio.seek(0.);
+            return self.seek_track(0.);
         }
         if self.queue.step(back, self.lib.repeat, ended) {
             self.start()
@@ -132,8 +167,94 @@ impl App {
             let _ = std::fs::remove_file(self.file.with_file_name("covers").join(key));
         }
     }
+    fn import_commons(&mut self, m: &Value) -> Result<(), &'static str> {
+        if self.readonly {
+            return Err("Медиатека доступна только для чтения");
+        }
+        let stage = PathBuf::from(m["stage"].as_str().ok_or("Нет файла")?);
+        let path = PathBuf::from(m["path"].as_str().ok_or("Нет папки")?);
+        let path = path
+            .parent()
+            .and_then(|dir| dir.canonicalize().ok())
+            .ok_or("Папка загрузок недоступна")?
+            .join(path.file_name().ok_or("Нет имени файла")?);
+        let item = &m["item"];
+        let key = item["id"].as_str().ok_or("Нет идентификатора")?;
+        if self
+            .lib
+            .tracks
+            .iter()
+            .any(|t| t.path == path || t.tags.get("commonsId").is_some_and(|id| id == key))
+        {
+            return Err("Эта запись уже в медиатеке");
+        }
+        let invalid = "Не удалось прочитать аудиофайл";
+        let file = std::fs::File::open(&stage).map_err(|_| invalid)?;
+        let mut decoder = rodio::Decoder::try_from(file).map_err(|_| invalid)?;
+        decoder.next().ok_or(invalid)?;
+        let mut track = library::read_track(stage.clone(), &self.file.with_file_name("covers"))
+            .ok_or(invalid)?;
+        track.path = path.clone();
+        track.title = item["title"]
+            .as_str()
+            .unwrap_or("Wikimedia Commons")
+            .to_owned();
+        if track.artist == "Неизвестный исполнитель"
+            && let Some(artist) = item["artist"].as_str().filter(|s| !s.is_empty())
+        {
+            track.artist = artist.to_owned();
+        }
+        if track.album == "Неизвестный альбом" {
+            track.album = "Wikimedia Commons".into()
+        }
+        track.tags.insert("commonsId".into(), key.into());
+        // Publish the verified file without ever replacing a user's existing file.
+        if let Err(e) = std::fs::hard_link(&stage, &path) {
+            self.discard_unused_cover(&track.art);
+            return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "Файл уже существует. Добавьте его через импорт."
+            } else {
+                "Не удалось сохранить файл. Выберите другую папку."
+            });
+        }
+        self.lib.tracks.push(track);
+        if self.lib.save(&self.file).is_err() {
+            let track = self.lib.tracks.pop().unwrap();
+            self.discard_unused_cover(&track.art);
+            return Err("Файл скачан, но медиатека не сохранена. Добавьте его через импорт.");
+        }
+        if self.queue.ids.is_empty() {
+            self.default_queue()
+        }
+        Ok(())
+    }
     fn update(&mut self, m: &Value) -> Option<Value> {
         let cmd = m["cmd"].as_str()?;
+        if let Some(s) = &self.audio.sink {
+            self.stats.sample(s.get_pos().as_millis() as u64);
+            if matches!(
+                cmd,
+                "stop"
+                    | "pause"
+                    | "toggle"
+                    | "play"
+                    | "jump"
+                    | "next"
+                    | "prev"
+                    | "remove"
+                    | "stats"
+            ) || s.empty()
+            {
+                self.stats.flush();
+            }
+        }
+        if cmd == "stats" {
+            return Some(self.stats.report());
+        }
+        if cmd == "flushStats" {
+            self.stats.flush();
+            return None;
+        }
         let id = m["id"].as_str().unwrap_or("");
         let n = m["n"].as_u64().unwrap_or(u64::MAX) as usize;
         let name = m["name"]
@@ -148,6 +269,13 @@ impl App {
         let mut res = json!({});
         let mut result = Ok(());
         match cmd {
+            "importCommons" => {
+                if let Err(error) = self.import_commons(m) {
+                    return Some(json!({"freeDone":error}));
+                }
+                full = true;
+                res["freeDone"] = json!("Запись добавлена в медиатеку");
+            }
             "previewEq" | "equalizer" => {
                 let eq: equalizer::Settings = serde_json::from_value(m["eq"].clone()).ok()?;
                 self.audio.equalizer.set(eq);
@@ -170,6 +298,24 @@ impl App {
                 return None;
             }
             "init" => {
+                let pending: Vec<_> = self
+                    .lib
+                    .tracks
+                    .iter()
+                    .filter(|t| !t.indexed || !t.credits_indexed)
+                    .map(|t| (t.id.clone(), t.path.clone()))
+                    .collect();
+                if self.index_job.is_none() && !pending.is_empty() {
+                    let (tx, rx) = mpsc::channel();
+                    self.index_job = Some(rx);
+                    std::thread::spawn(move || {
+                        let result = pending
+                            .into_iter()
+                            .filter_map(|(id, path)| Some((id, library::read_extra(&path)?)))
+                            .collect();
+                        let _ = tx.send(result);
+                    });
+                }
                 res["eq"] = json!(self.lib.equalizer);
                 res["frequencies"] = json!(equalizer::FREQUENCIES);
                 res["appInfo"] = json!({
@@ -185,11 +331,8 @@ impl App {
             }
             "art" => {
                 let key = m["key"].as_str()?;
-                if !library::valid_key(key) {
-                    return None;
-                }
-                let bytes = std::fs::read(self.file.with_file_name("covers").join(key)).ok()?;
-                return Some(json!({"key":key,"image":STANDARD.encode(bytes)}));
+                let image = cover_data(&self.file, key)?;
+                return Some(json!({"key":key,"image":image}));
             }
             "crossfade" => {
                 self.lib.crossfade = m["value"].as_u64()?.min(12) as u8;
@@ -245,21 +388,66 @@ impl App {
                         Err(mpsc::TryRecvError::Empty) => {}
                     }
                 }
-                if let Some(rx) = &self.scan
-                    && let Ok(import) = rx.try_recv()
-                {
-                    self.scan = None;
-                    let count = import.added.len();
-                    res["message"] = json!(format!(
-                        "Добавлено треков: {count} · Ошибок чтения: {}",
-                        import.skipped
-                    ));
-                    self.lib.tracks.extend(import.added);
-                    if self.audio.sink.is_none() && count > 0 {
-                        self.default_queue()
+                if let Some(job) = &self.scan {
+                    match job.result.try_recv() {
+                        Ok(mut import) => {
+                            // A download can finish while the folder worker is running.
+                            let existing: std::collections::HashSet<_> =
+                                self.lib.tracks.iter().map(|t| &t.path).collect();
+                            import.added.retain(|t| {
+                                if existing.contains(&t.path) {
+                                    self.discard_unused_cover(&t.art);
+                                    false
+                                } else {
+                                    true
+                                }
+                            });
+                            let count = import.added.len();
+                            if !job.automatic || count > 0 || import.skipped > 0 {
+                                res["message"] = json!(format!(
+                                    "Добавлено треков: {count} · Ошибок чтения: {}",
+                                    import.skipped
+                                ));
+                            }
+                            res["openLibrary"] = json!(job.one_time && count > 0);
+                            let reset_queue = self.queue.ids.is_empty()
+                                || (job.one_time && self.audio.sink.is_none());
+                            self.scan = None;
+                            self.lib.tracks.extend(import.added);
+                            if count > 0 && reset_queue {
+                                self.default_queue()
+                            }
+                            save |= count > 0;
+                            full = true;
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            self.scan = None;
+                            full = true;
+                            res["message"] = json!("Сканирование прервано. Повторите обновление.");
+                        }
+                        Err(mpsc::TryRecvError::Empty) => {}
                     }
-                    save = count > 0;
-                    full = true;
+                }
+                if let Some(job) = &self.index_job
+                    && let Ok(mut result) = job.try_recv()
+                {
+                    self.index_job = None;
+                    for track in &mut self.lib.tracks {
+                        if let Some(mut fields) = result.remove(&track.id) {
+                            if let Some(names) = fields.remove("_artists")
+                                && let Some((first, _)) = names.split_once("; ")
+                                && track.artist == first
+                            {
+                                track.artist = names;
+                            }
+                            track.credits_indexed = true;
+                            fields.append(&mut track.tags);
+                            track.tags = fields;
+                            track.indexed = true;
+                            full = true;
+                            save = true;
+                        }
+                    }
                 }
                 let has_next = self.queue.index + 1 < self.queue.ids.len() || self.lib.repeat == 1;
                 if self.audio.sink.as_ref().is_some_and(rodio::Sink::empty)
@@ -272,18 +460,53 @@ impl App {
                     return (!s.is_paused()).then(|| json!({"position":s.get_pos().as_secs_f64()}));
                 }
             }
-            "import" => {
-                if self.scan.is_none() {
-                    let paths: Vec<PathBuf> = serde_json::from_value(m["paths"].clone()).ok()?;
-                    let known = self.lib.tracks.iter().map(|t| t.path.clone()).collect();
-                    let covers = self.file.with_file_name("covers");
-                    let (tx, rx) = mpsc::channel();
-                    self.scan = Some(rx);
-                    std::thread::spawn(move || {
-                        let _ = tx.send(library::scan(paths, known, &covers));
-                    });
+            "import" | "addFolders" | "removeFolder" | "rescan" => {
+                if self.scan.is_some() {
+                    return Some(json!({"message":"Дождитесь завершения сканирования"}));
+                }
+                if cmd == "import" {
+                    self.start_scan(
+                        serde_json::from_value(m["paths"].clone()).ok()?,
+                        true,
+                        false,
+                    );
+                } else if cmd == "rescan" {
+                    if !self.lib.folders.is_empty() {
+                        self.start_scan(self.lib.folders.clone(), false, false);
+                    }
                 } else {
-                    res["message"] = json!("Дождитесь завершения импорта")
+                    let old = self.lib.folders.clone();
+                    let mut added = Vec::new();
+                    if cmd == "removeFolder" {
+                        if n >= old.len() {
+                            return None;
+                        }
+                        self.lib.folders.remove(n);
+                    } else {
+                        let paths: Vec<PathBuf> =
+                            serde_json::from_value(m["paths"].clone()).ok()?;
+                        for path in paths {
+                            if let Ok(folder) = path.canonicalize()
+                                && folder.is_dir()
+                                && !self.lib.folders.contains(&folder)
+                            {
+                                self.lib.folders.push(folder.clone());
+                                added.push(folder);
+                            }
+                        }
+                        if added.is_empty() {
+                            return Some(
+                                json!({"message":"Эти папки уже добавлены или недоступны"}),
+                            );
+                        }
+                    }
+                    if self.readonly || self.lib.save(&self.file).is_err() {
+                        self.lib.folders = old;
+                        return Some(json!({"message":"Не удалось сохранить список папок"}));
+                    }
+                    if !added.is_empty() {
+                        self.start_scan(added, false, false);
+                    }
                 }
             }
             "play" => {
@@ -395,7 +618,7 @@ impl App {
                 result = self.advance(cmd == "prev", false);
                 save = true
             }
-            "seek" => result = self.audio.seek(m["value"].as_f64()?),
+            "seek" => result = self.seek_track(m["value"].as_f64()?),
             "volume" => {
                 self.lib.volume = m["value"].as_f64()?.clamp(0., 1.) as f32;
                 self.audio.volume(self.lib.volume);
@@ -489,6 +712,22 @@ impl App {
                 save = true;
                 full = true
             }
+            "aliases" => {
+                let pairs: Vec<[String; 2]> = serde_json::from_value(m["pairs"].clone()).ok()?;
+                if pairs
+                    .iter()
+                    .flatten()
+                    .any(|s| s.trim().is_empty() || s.contains('\0'))
+                {
+                    return None;
+                }
+                let old = std::mem::replace(&mut self.lib.aliases, pairs);
+                if self.readonly || self.lib.save(&self.file).is_err() {
+                    self.lib.aliases = old;
+                    return Some(json!({"aliasError":true}));
+                }
+                res["aliasesSaved"] = json!(true);
+            }
             "metadata" => {
                 if self.tags.is_some() {
                     return Some(json!({"editError":"Дождитесь окончания записи"}));
@@ -510,6 +749,11 @@ impl App {
                     return Some(json!({"editError":"Не все треки найдены. Выберите их заново."}));
                 }
                 let mut patch: library::Patch = serde_json::from_value(m.clone()).ok()?;
+                if !patch.validate() {
+                    return Some(
+                        json!({"editError":"Проверьте теги. Номера треков, дисков и BPM должны быть целыми числами больше нуля."}),
+                    );
+                }
                 for value in [&mut patch.title, &mut patch.artist, &mut patch.album]
                     .into_iter()
                     .flatten()
@@ -544,7 +788,7 @@ impl App {
                         let failed = targets
                             .into_iter()
                             .filter_map(|(id, path)| {
-                                library::write_tags(&path, &changes, cover.as_deref())
+                                library::write_tags(&path, &changes.for_id(&id), cover.as_deref())
                                     .err()
                                     .map(|_| id)
                             })
@@ -560,7 +804,13 @@ impl App {
                     return None;
                 }
                 for track in self.lib.tracks.iter_mut().filter(|t| ids.contains(&t.id)) {
-                    if write && library::write_tags(&track.path, &patch, cover.as_deref()).is_err()
+                    if write
+                        && library::write_tags(
+                            &track.path,
+                            &patch.for_id(&track.id),
+                            cover.as_deref(),
+                        )
+                        .is_err()
                     {
                         if let Some(name) = key {
                             let _ =
@@ -605,12 +855,15 @@ impl App {
         {
             res["playback"] = json!(cmd);
         }
+        if full || cmd == "aliases" {
+            res["aliases"] = json!(self.lib.aliases);
+        }
         if full {
             res["tracks"] = json!(self.lib.tracks);
         }
         res["state"] = json!({"queue":self.queue,"playing":self.audio.sink.as_ref().is_some_and(|s|!s.is_paused()),
          "loaded":self.audio.sink.is_some(),"likes":self.lib.likes,"lists":self.lib.lists,"recent":self.lib.recent,
-         "crossfade":self.lib.crossfade,"volume":self.lib.volume,"repeat":self.lib.repeat,"shuffle":self.lib.shuffle,"scanning":self.scan.is_some()});
+         "crossfade":self.lib.crossfade,"volume":self.lib.volume,"repeat":self.lib.repeat,"shuffle":self.lib.shuffle,"folders":self.lib.folders,"scanning":self.scan.is_some()});
         res["position"] = json!(
             self.audio
                 .sink
@@ -628,7 +881,28 @@ fn toggle_id(ids: &mut Vec<String>, id: &str) {
     }
 }
 
-// The WebKit bridge calls both functions synchronously on the AppKit main thread.
+fn library_path() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("Library/Application Support/Spotifuck/library.json")
+}
+
+fn cover_data(file: &std::path::Path, key: &str) -> Option<String> {
+    if !library::valid_key(key) {
+        return None;
+    }
+    let bytes = std::fs::read(file.with_file_name("covers").join(key)).ok()?;
+    Some(STANDARD.encode(bytes))
+}
+
+// Called on background workers. Never touch the main thread's player state.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn read_cover(key: *const c_char) -> *mut c_char {
+    let key = unsafe { CStr::from_ptr(key) }.to_str().unwrap_or_default();
+    let data = cover_data(&library_path(), key).unwrap_or_default();
+    CString::new(data).unwrap().into_raw()
+}
+
+// Player commands run synchronously on the AppKit main thread.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn dispatch_player(action: *const c_char) -> *mut c_char {
     let raw = unsafe { CStr::from_ptr(action) };
@@ -664,8 +938,7 @@ fn main() {
                 )
             }
         });
-    let file = PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join("Library/Application Support/Spotifuck/library.json");
+    let file = library_path();
     STATE.set(Some(App::new(file)));
     let path = CString::new(root.join("ui/index.html").as_os_str().as_encoded_bytes()).unwrap();
     unsafe { run_window(path.as_ptr()) }

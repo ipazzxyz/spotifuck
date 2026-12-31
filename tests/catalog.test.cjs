@@ -1,0 +1,72 @@
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const vm=require('node:vm')
+const fs=require('node:fs')
+function harness(){
+  const sent=[],timers=new Map(),node={addEventListener(){},querySelector(){return node}}
+  const c=vm.createContext({playButton:action=>'<button data-a="'+action+'"></button>',document:node,IntersectionObserver:class{},icon:()=>'',setTimeout:(fn,delay)=>{timers.set(delay,fn);return delay},clearTimeout:n=>timers.delete(n),
+    window:{webkit:{messageHandlers:{player:{postMessage:m=>sent.push(m)}}}}})
+  for(const name of ['app','collection','catalog'])vm.runInContext(fs.readFileSync(__dirname+'/../ui/'+name+'.js','utf8'),c)
+  const run=code=>vm.runInContext(code,c)
+  run(`st={likes:[],recent:[],lists:[]};tracks=all=[];collections();page='search';menu.hidden=true;query.value='Piano';renderMain=()=>{};toast=()=>{};gridCount=4`)
+  return {c,run,timers,sent}
+}
+test('automatic search waits for a pause, respects offline mode and ignores late replies',()=>{
+  const {c,run,timers,sent}=harness()
+  c.scheduleSearch()
+  assert.equal(sent.length,0)
+  timers.get(520)()
+  assert.deepEqual(sent.map(m=>m.cmd),['musicBrainz','freeSearch','discover','catalog'])
+  run("query.value='Another';scheduleSearch()")
+  timers.get(520)()
+  c.receiveCatalog(1,[{title:'Late'}],'')
+  assert.equal(run('found.apple'),undefined)
+  run('discovery.offline=true;query.value="Offline";scheduleSearch()')
+  assert.equal(timers.has(520),false)
+})
+test('keyboard layout, Roman transcription, word order and one edit',()=>{
+  const {c}=harness()
+  for(const [q,s] of [['ghbdtn','Привет'],['йгууТ','Queen'],['kino','Кино'],['Кино','Kino'],['viktor tsoy','Виктор Цой'],['rock queen','Queen Rock'],['Bohemain','Bohemian'],['piano','piano']])assert.ok(c.matcher(q)(s),q)
+  assert.equal(c.matcher('abc')('xyz'),0)
+})
+test('search merges editions, prioritizes local, hides providers until opening menu',()=>{
+  const {run,c}=harness()
+  run(`all=tracks=[{title:'Piano',artist:'Test',album:'Music',id:'l1',seconds:120}];byID={l1:all[0]};collections();unifiedSearch(false)`)
+  const track={title:'Piano',artist:'Test',album:'Music',duration:120000}
+  c.receiveMB(1,'',[{...track,id:'abc'}],false)
+  c.receiveCatalog(1,[{...track,url:'https://music.apple.com/test'},{...track,album:'Live'}],'')
+  c.receiveFree(1,[],true)
+  const results=c.resultsFor('Piano').merged
+  assert.equal(results.length,2)
+  assert.equal(results[0].local,'l1')
+  assert.equal(results[0].mb,'abc')
+  assert.match(results[0].apple,/music.apple/)
+  assert.doesNotMatch(c.searchContent(),/Openverse|Apple Music|MusicBrainz|Bandcamp|Jamendo/)
+  run('popup=(anchor,items)=>globalThis.choices=JSON.stringify(items);trackItems=()=>[]')
+  c.sourceMenu({},results[0])
+  assert.match(run('choices'),/MusicBrainz/)
+  assert.match(run('choices'),/Bandcamp/)
+})
+test('only verified files show a download and imported tracks are playable',()=>{
+  const {c,sent,run}=harness()
+  c.unifiedSearch(false)
+  c.receiveFree(1,[{id:'123',title:'Piano <B>',artist:'B',format:'ogg',size:1500000}],false)
+  run("searchMode='free'")
+  assert.match(c.searchContent(),/freeDownload:123/)
+  c.downloadFree('0');c.downloadFree('123');c.downloadFree('123')
+  assert.equal(sent.filter(m=>m.cmd==='freeDownload').length,1)
+  run("all=tracks=[{title:'Piano',artist:'B',album:'A',id:'l1',tags:{commonsId:'123'}}];byID={l1:all[0]};collections();searchMode='tracks'")
+  c.finishFree('OK')
+  assert.match(c.searchContent(),/start:l1/)
+  assert.doesNotMatch(c.searchContent(),/freeDownload:123/)
+})
+test('history and wishlist round trip without storing remote URLs',()=>{
+  const {c,sent,run}=harness()
+  c.rememberTerm()
+  c.toggleWish({title:'Piano',artist:'B',link:'https://example.org'})
+  const json=sent.at(-1).json
+  assert.doesNotMatch(json,/example.org/)
+  c.restoreDiscovery(json)
+  assert.equal(run('discovery.history[0]'),'Piano')
+  assert.equal(c.savedWish({title:'Piano',artist:'B'}),true)
+})

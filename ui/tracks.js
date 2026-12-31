@@ -23,9 +23,9 @@ function trackTarget(el,y){
 }
 document.addEventListener('pointerdown',e=>{
   if(e.button||e.ctrlKey||e.shiftKey||e.metaKey||!e.isPrimary)return
-  const el=e.target.closest('.row[data-a],article[data-a^="start:"],[data-a^="jump:"],#song .identity')
+  const el=e.target.closest('.row[data-a],.foundSong[data-a],article[data-a^="start:"],[data-a^="jump:"],#song .identity')
   if(!el||e.target.closest('button')?.matches('.row button,article button'))return
-  const [cmd,arg]=el.dataset.a.split(':')
+  const [cmd,arg]=(el.dataset.a||'now').split(':')
   const id=cmd==='jump'?st.queue.ids[Number(arg)]:cmd==='now'?current?.id:arg
   if(!byID[id])return
   const ids=cmd==='start'&&selectedTracks.has(id)?displayed.filter(k=>selectedTracks.has(k)):[id]

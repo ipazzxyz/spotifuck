@@ -11,6 +11,8 @@ pub struct Layout {
     compact: bool,
     theme: String,
     vim: bool,
+    tray: bool,
+    no_motion: bool,
     hidden: Vec<String>,
 }
 

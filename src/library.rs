@@ -1,7 +1,7 @@
 use lofty::picture::{Picture, PictureType};
 use lofty::{
     file::{AudioFile, TaggedFileExt},
-    tag::Accessor,
+    tag::{Accessor, ItemKey, Tag},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,8 +10,96 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub type Tags = std::collections::BTreeMap<String, String>;
+const FIELDS: &[(&str, ItemKey)] = &[
+    ("genre", ItemKey::Genre),
+    ("albumArtist", ItemKey::AlbumArtist),
+    ("date", ItemKey::RecordingDate),
+    ("track", ItemKey::TrackNumber),
+    ("tracks", ItemKey::TrackTotal),
+    ("disc", ItemKey::DiscNumber),
+    ("discs", ItemKey::DiscTotal),
+    ("producer", ItemKey::Producer),
+    ("remixer", ItemKey::Remixer),
+    ("composer", ItemKey::Composer),
+    ("lyricist", ItemKey::Lyricist),
+    ("conductor", ItemKey::Conductor),
+    ("label", ItemKey::Label),
+    ("bpm", ItemKey::Bpm),
+    ("isrc", ItemKey::Isrc),
+    ("copyright", ItemKey::CopyrightMessage),
+    ("comment", ItemKey::Comment),
+];
+fn alternatives(key: &ItemKey) -> Option<ItemKey> {
+    match key {
+        ItemKey::RecordingDate => Some(ItemKey::Year),
+        ItemKey::Bpm => Some(ItemKey::IntegerBpm),
+        ItemKey::Label => Some(ItemKey::Publisher),
+        _ => None,
+    }
+}
+fn read_fields(tag: &Tag) -> Tags {
+    let mut fields = Tags::new();
+    for (name, key) in FIELDS {
+        let mut value = tag.get_strings(key).collect::<Vec<_>>().join("; ");
+        if value.is_empty()
+            && let Some(other) = alternatives(key)
+        {
+            value = tag.get_string(&other).unwrap_or_default().into();
+        }
+        if !value.is_empty() {
+            fields.insert((*name).into(), value);
+        }
+    }
+    fields
+}
+fn properties(file: &lofty::file::TaggedFile) -> Tags {
+    let mut fields = file
+        .primary_tag()
+        .or_else(|| file.first_tag())
+        .map(read_fields)
+        .unwrap_or_default();
+    let props = file.properties();
+    for (key, value) in [
+        ("rate", props.sample_rate()),
+        ("bitrate", props.audio_bitrate()),
+        ("depth", props.bit_depth().map(u32::from)),
+        ("channels", props.channels().map(u32::from)),
+    ] {
+        if let Some(v) = value {
+            fields.insert(key.into(), v.to_string());
+        }
+    }
+    fields
+}
+fn track_artists(tag: &Tag) -> String {
+    tag.get_strings(&ItemKey::TrackArtist)
+        .flat_map(|v| v.split('\0'))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+pub fn read_extra(path: &Path) -> Option<Tags> {
+    let file = lofty::probe::Probe::open(path)
+        .ok()?
+        .options(lofty::config::ParseOptions::new().read_cover_art(false))
+        .read()
+        .ok()?;
+    let mut tags = properties(&file);
+    if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
+        tags.insert("_artists".into(), track_artists(tag));
+    }
+    Some(tags)
+}
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Track {
+    #[serde(default)]
+    pub tags: Tags,
+    #[serde(default)]
+    pub indexed: bool,
+    #[serde(default)]
+    pub credits_indexed: bool,
     pub id: String,
     pub title: String,
     pub artist: String,
@@ -32,6 +120,8 @@ pub struct Playlist {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
+    pub aliases: Vec<[String; 2]>,
+    pub folders: Vec<PathBuf>,
     pub tracks: Vec<Track>,
     pub lists: Vec<Playlist>,
     pub likes: Vec<String>,
@@ -45,6 +135,8 @@ pub struct Library {
 impl Default for Library {
     fn default() -> Self {
         Self {
+            aliases: vec![],
+            folders: vec![],
             tracks: vec![],
             lists: vec![],
             likes: vec![],
@@ -94,6 +186,9 @@ pub fn demos(root: &Path) -> Vec<Track> {
     .into_iter()
     .enumerate()
     .map(|(i, (title, artist, d))| Track {
+        tags: Tags::new(),
+        indexed: true,
+        credits_indexed: true,
         id: format!("d{i}"),
         path: root.join(format!("demo/{i}.wav")),
         title: title.into(),
@@ -127,7 +222,7 @@ fn thumbnail(data: &[u8], covers: &Path, id: &str) -> Option<String> {
     Some(key)
 }
 
-fn read_track(path: PathBuf, covers: &Path) -> Option<Track> {
+pub fn read_track(path: PathBuf, covers: &Path) -> Option<Track> {
     let file = lofty::read_from_path(&path).ok()?;
     let tag = file.primary_tag().or_else(|| file.first_tag());
     let title = tag
@@ -140,8 +235,8 @@ fn read_track(path: PathBuf, covers: &Path) -> Option<Track> {
                 .into()
         });
     let artist = tag
-        .and_then(|t| t.artist())
-        .map(|s| s.into_owned())
+        .map(track_artists)
+        .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "Неизвестный исполнитель".into());
     let album = tag
         .and_then(|t| t.album())
@@ -156,6 +251,9 @@ fn read_track(path: PathBuf, covers: &Path) -> Option<Track> {
         .and_then(|p| thumbnail(p.data(), covers, &id))
         .unwrap_or_default();
     Some(Track {
+        tags: properties(&file),
+        indexed: true,
+        credits_indexed: true,
         id,
         title,
         artist,
@@ -221,17 +319,59 @@ pub fn scan(mut paths: Vec<PathBuf>, mut known: HashSet<PathBuf>, covers: &Path)
 
 #[derive(Default, Deserialize, Clone)]
 pub struct Patch {
+    #[serde(default)]
+    pub artists: Tags,
+    #[serde(default)]
+    pub tags: Tags,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
 }
 
 impl Patch {
+    pub fn for_id(&self, id: &str) -> Self {
+        Self {
+            artist: self.artists.get(id).or(self.artist.as_ref()).cloned(),
+            title: self.title.clone(),
+            album: self.album.clone(),
+            tags: self.tags.clone(),
+            artists: Tags::new(),
+        }
+    }
+    pub fn validate(&mut self) -> bool {
+        if self
+            .artists
+            .values()
+            .any(|name| name.trim().is_empty() || name.contains('\0'))
+        {
+            return false;
+        }
+        self.tags.iter_mut().all(|(name, v)| {
+            *v = v.trim().to_owned();
+            if !FIELDS.iter().any(|(key, _)| name == key) || v.contains('\0') {
+                return false;
+            }
+            if v.is_empty() {
+                return true;
+            }
+            match name.as_str() {
+                "track" | "tracks" | "disc" | "discs" | "bpm" => match v.parse::<u32>() {
+                    Ok(n) if n > 0 => {
+                        *v = n.to_string();
+                        true
+                    }
+                    _ => false,
+                },
+                _ => true,
+            }
+        })
+    }
     pub fn apply(&self, t: &mut Track, art: Option<&str>) {
+        t.tags.extend(self.tags.clone());
         if let Some(v) = &self.title {
             t.title.clone_from(v)
         }
-        if let Some(v) = &self.artist {
+        if let Some(v) = self.artists.get(&t.id).or(self.artist.as_ref()) {
             t.artist.clone_from(v)
         }
         if let Some(v) = &self.album {
@@ -284,6 +424,22 @@ pub fn write_tags(
     if let Some(v) = &changes.album {
         tag.set_album(v.clone())
     }
+    for (name, key) in FIELDS {
+        let Some(value) = changes.tags.get(*name) else {
+            continue;
+        };
+        tag.remove_key(key);
+        let mut target = key.clone();
+        if let Some(other) = alternatives(key) {
+            tag.remove_key(&other);
+            if key.map_key(tag.tag_type(), false).is_none() {
+                target = other;
+            }
+        }
+        if !value.is_empty() && !tag.insert_text(target, value.clone()) {
+            return Err("unsupported tag".into());
+        }
+    }
     if let Some(data) = art {
         let mut picture = Picture::from_reader(&mut std::io::Cursor::new(data))?;
         picture.set_pic_type(PictureType::CoverFront);
@@ -309,8 +465,13 @@ pub fn write_tags(
         dest.sync_all()?;
         let verify = lofty::read_from_path(&tmp)?;
         let saved = verify.primary_tag().ok_or("missing tag")?;
-        if saved.title() != tag.title()
-            || saved.artist() != tag.artist()
+        let verified = read_fields(saved);
+        if changes
+            .tags
+            .iter()
+            .any(|(k, v)| verified.get(k).map_or("", String::as_str) != v)
+            || saved.title() != tag.title()
+            || track_artists(saved) != track_artists(tag)
             || saved.album() != tag.album()
             || !saved
                 .pictures()
@@ -331,4 +492,21 @@ pub fn write_tags(
         let _ = fs::remove_file(tmp);
     }
     result
+}
+
+#[cfg(test)]
+mod credit_tests {
+    use super::*;
+    use lofty::tag::{ItemValue, TagItem, TagType};
+    #[test]
+    fn reads_repeated_artists_in_order() {
+        let mut tag = Tag::new(TagType::VorbisComments);
+        for name in ["First", "Second"] {
+            assert!(tag.push(TagItem::new(
+                ItemKey::TrackArtist,
+                ItemValue::Text(name.into())
+            )));
+        }
+        assert_eq!(track_artists(&tag), "First; Second");
+    }
 }

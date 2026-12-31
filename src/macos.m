@@ -3,7 +3,15 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 
+uint32_t listening_day(void) {
+    time_t now = time(NULL);
+    struct tm day;
+    localtime_r(&now, &day);
+    return (day.tm_year+1900)*10000+(day.tm_mon+1)*100+day.tm_mday;
+}
+
 extern const char *dispatch_player(const char *action);
+extern const char *read_cover(const char *key);
 extern void release_result(const char *json);
 
 static NSString *playerScript(const char *json) {
@@ -23,9 +31,23 @@ bool check_bridge(const char *json, const char *expected) {
 @property(strong) WKWebView *web;
 @property(strong) NSURL *root;
 @property(strong) NSTimer *timer;
+@property(strong) NSOperationQueue *coverQueue;
 @property(strong) NSURLSessionDataTask *lyricsTask;
+@property(strong) NSURLSessionDataTask *catalogTask;
+@property NSTimeInterval lastSearch;
+@property(strong) NSMutableDictionary<NSString *,NSURLSessionDataTask *> *discoveryTasks;
+@property(strong) NSURLSessionDataTask *mbTask;
+@property(strong) NSMutableDictionary<NSString *, NSURL *> *mbLinks;
+@property NSUInteger mbGeneration;
+@property NSTimeInterval mbLastStart;
+@property(strong) NSURLSessionDataTask *commonsTask;
+@property(strong) NSURLSessionDownloadTask *musicTask;
+@property(copy) NSNumber *commonsToken;
+@property(copy) NSDictionary *commonsItems;
 @property BOOL lyricsOwnsScreen;
 @property(strong) NSStatusItem *status;
+@property(copy) NSString *mediaCoverKey;
+@property(strong) MPMediaItemArtwork *mediaCover;
 @property(strong) NSMenuItem *trackItem;
 @property(strong) NSMenuItem *toggleItem;
 - (void)send:(NSDictionary *)message;
@@ -34,7 +56,7 @@ bool check_bridge(const char *json, const char *expected) {
 @interface PlayerView : WKWebView
 @property(weak) PlayerWindow *player;
 @property CGFloat swipeX, swipeY;
-@property BOOL swipeDone;
+@property BOOL swiping;
 @end
 
 @implementation PlayerView
@@ -42,13 +64,19 @@ bool check_bridge(const char *json, const char *expected) {
     if (event.hasPreciseScrollingDeltas && event.phase != NSEventPhaseNone && !event.momentumPhase) {
         if (event.phase & NSEventPhaseBegan) {
             self.swipeX = self.swipeY = 0;
-            self.swipeDone = NO;
+            self.swiping = NO;
         }
         self.swipeX += event.scrollingDeltaX;
         self.swipeY += fabs(event.scrollingDeltaY);
-        if (!self.swipeDone && fabs(self.swipeX) >= 85 && fabs(self.swipeX) > 2*self.swipeY) {
-            self.swipeDone = YES;
-            [self evaluateJavaScript:self.swipeX > 0 ? @"navigateSwipe('back')" : @"navigateSwipe('forward')" completionHandler:nil];
+        if (!self.swiping && fabs(self.swipeX)>7 && fabs(self.swipeX)>2*self.swipeY)
+            self.swiping = YES;
+        if (self.swiping) {
+            BOOL cancelled = (event.phase & NSEventPhaseCancelled) || self.swipeY>MAX(36,fabs(self.swipeX));
+            BOOL end = cancelled || (event.phase & NSEventPhaseEnded);
+            [self callAsyncJavaScript:@"swipeProgress(distance,end,cancelled)"
+                arguments:@{@"distance":@(self.swipeX),@"end":@(end),@"cancelled":@(cancelled)}
+                inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+            if (end) self.swiping = NO;
         }
     }
     [super scrollWheel:event];
@@ -75,6 +103,9 @@ bool check_bridge(const char *json, const char *expected) {
 @end
 
 @implementation PlayerWindow
+#include "commons.inc"
+#include "musicbrainz.inc"
+#include "discovery.inc"
 // The WebKit header is 64 points high. Keep the actual AppKit controls and
 // their hit targets centered in that row. Full screen owns its own title bar.
 - (void)alignWindowButtons {
@@ -117,7 +148,7 @@ bool check_bridge(const char *json, const char *expected) {
     url.percentEncodedQuery = [url.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url.URL];
     request.timeoutInterval = 15;
-    [request setValue:@"Spotifuck v0.1.0-beta.2 (https://github.com/ipazzxyz/spotifuck)" forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"Spotifuck v0.1.0-beta.3 (https://github.com/ipazzxyz/spotifuck)" forHTTPHeaderField:@"User-Agent"];
     self.lyricsTask = [NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error){
         if (error.code == NSURLErrorCancelled) return;
         NSInteger status = [(NSHTTPURLResponse *)response statusCode];
@@ -153,22 +184,121 @@ bool check_bridge(const char *json, const char *expected) {
     [self.web evaluateJavaScript:@"openSection('help')" completionHandler:nil];
 }
 - (void)choose:(id)sender {
+    [self chooseMusicFoldersOnly:NO];
+}
+- (void)chooseMusicFoldersOnly:(BOOL)foldersOnly {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.allowsMultipleSelection = YES;
     panel.canChooseDirectories = YES;
-    panel.canChooseFiles = YES;
+    panel.canChooseFiles = !foldersOnly;
     panel.prompt = @"Добавить";
-    panel.message = @"Выберите аудиофайлы или папки с музыкой";
+    panel.message = foldersOnly ? @"Выберите папки для сканирования при запуске" : @"Выберите аудиофайлы или папки с музыкой";
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result){
         if (result == NSModalResponseOK)
-            [self send:@{@"cmd":@"import", @"paths":[panel.URLs valueForKey:@"path"]}];
+            [self send:@{@"cmd":foldersOnly ? @"addFolders" : @"import", @"paths":[panel.URLs valueForKey:@"path"]}];
     }];
+}
+- (void)searchCatalog:(NSDictionary *)body {
+    NSNumber *token = body[@"token"];
+    NSString *term = body[@"term"];
+    if (![term isKindOfClass:NSString.class] || !term.length || ![token isKindOfClass:NSNumber.class]) return;
+    void (^reply)(NSArray *, NSString *) = ^(NSArray *items, NSString *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self.web callAsyncJavaScript:@"receiveCatalog(token,items,error)"
+                arguments:@{@"token":token,@"items":items,@"error":error}
+                inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+        });
+    };
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.lastSearch && now - self.lastSearch < 3.1) { reply(@[],@"wait"); return; }
+    self.lastSearch = now;
+    [self.catalogTask cancel];
+    NSURLComponents *url = [NSURLComponents componentsWithString:@"https://itunes.apple.com/search"];
+    url.queryItems = @[[NSURLQueryItem queryItemWithName:@"term" value:term],
+        [NSURLQueryItem queryItemWithName:@"country" value:NSLocale.currentLocale.countryCode ?: @"US"],
+        [NSURLQueryItem queryItemWithName:@"media" value:@"music"],
+        [NSURLQueryItem queryItemWithName:@"entity" value:@"song"],
+        [NSURLQueryItem queryItemWithName:@"limit" value:@"12"]];
+    url.percentEncodedQuery = [url.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url.URL];
+    request.timeoutInterval = 12;
+    self.catalogTask = [NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error){
+        if (error.code == NSURLErrorCancelled) return;
+        id json = !error && data.length && data.length < 2000000 && [(NSHTTPURLResponse *)response statusCode]==200
+            ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        NSArray *items = [json isKindOfClass:NSDictionary.class] ? [(NSDictionary *)json objectForKey:@"results"] : nil;
+        if (![items isKindOfClass:NSArray.class]) { reply(@[],@"network"); return; }
+        NSMutableArray *results = [NSMutableArray array];
+        for (NSDictionary *item in items) {
+            if (![item isKindOfClass:NSDictionary.class] || ![item[@"trackName"] isKindOfClass:NSString.class] ||
+                ![item[@"artistName"] isKindOfClass:NSString.class]) continue;
+            [results addObject:@{@"title":item[@"trackName"],@"artist":item[@"artistName"],
+                @"album":item[@"collectionName"] ?: @"",@"url":item[@"trackViewUrl"] ?: @"",@"duration":item[@"trackTimeMillis"] ?: @0,@"buy":@([item[@"trackPrice"] doubleValue]>0)}];
+        }
+        reply(results,@"");
+    }];
+    [self.catalogTask resume];
+}
+- (void)openStore:(NSDictionary *)body {
+    if ([body[@"term"] isKindOfClass:NSString.class]) {
+        NSURLComponents *url = [NSURLComponents componentsWithString:@"https://bandcamp.com/search"];
+        url.queryItems = @[[NSURLQueryItem queryItemWithName:@"q" value:body[@"term"]],
+                           [NSURLQueryItem queryItemWithName:@"item_type" value:@"t"]];
+        url.percentEncodedQuery = [url.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
+        [NSWorkspace.sharedWorkspace openURL:url.URL];
+    } else if ([body[@"url"] isKindOfClass:NSString.class]) {
+        NSURL *url = [NSURL URLWithString:body[@"url"]];
+        if ([url.scheme isEqual:@"https"] && [@[@"music.apple.com",@"itunes.apple.com",@"www.deezer.com"] containsObject:url.host])
+            [NSWorkspace.sharedWorkspace openURL:url];
+    }
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (!message.frameInfo.isMainFrame || ![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *body = message.body;
     NSString *cmd = body[@"cmd"];
-    if ([cmd isEqual:@"media"]) [self updateMedia:message.body];
+    if ([cmd isEqual:@"art"]) {
+        NSString *key = body[@"key"];
+        if (![key isKindOfClass:NSString.class] || key.length != 21) return;
+        if (!self.coverQueue) {
+            self.coverQueue = [NSOperationQueue new];
+            self.coverQueue.maxConcurrentOperationCount = 3;
+            self.coverQueue.qualityOfService = NSQualityOfServiceUserInitiated;
+        }
+        [self.coverQueue addOperationWithBlock:^{
+            const char *encoded = read_cover(key.UTF8String);
+            NSString *image = [NSString stringWithUTF8String:encoded];
+            release_result(encoded);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self.web callAsyncJavaScript:@"receive({key,image})"
+                    arguments:@{@"key":key,@"image":image} inFrame:nil
+                    inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+            });
+        }];
+    }
+    else if ([cmd isEqual:@"discover"]) [self discover:body];
+    else if ([cmd isEqual:@"saveDiscovery"] && [body[@"json"] isKindOfClass:NSString.class] && [body[@"json"] length]<1000000)
+        [NSUserDefaults.standardUserDefaults setObject:body[@"json"] forKey:@"SearchState"];
+    else if ([cmd isEqual:@"sourcePage"]) {
+        long long page = [body[@"key"] longLongValue];
+        if (page>0) [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://commons.wikimedia.org/?curid=%lld",page]]];
+    }
+    else if ([cmd isEqual:@"musicBrainz"]) [self musicBrainz:body];
+    else if ([cmd isEqual:@"recordingLink"] || [cmd isEqual:@"recordingPage"]) [self openRecording:body];
+    else if ([cmd isEqual:@"freeSearch"]) [self searchCommons:body];
+    else if ([cmd isEqual:@"freeDownload"] || [cmd isEqual:@"commonsPage"]) [self commonsAction:body];
+    else if ([cmd isEqual:@"downloadFolder"]) [self selectDownloadFolder];
+    else if ([cmd isEqual:@"importCommons"]) return;
+    else if ([cmd isEqual:@"jamendo"] && [body[@"term"] isKindOfClass:NSString.class]) {
+        NSURLComponents *url = [NSURLComponents componentsWithString:@"https://www.jamendo.com/search"];
+        url.queryItems = @[[NSURLQueryItem queryItemWithName:@"q" value:body[@"term"]]];
+        url.percentEncodedQuery = [url.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
+        [NSWorkspace.sharedWorkspace openURL:url.URL];
+    }
+    else if ([cmd isEqual:@"catalog"]) [self searchCatalog:body];
+    else if ([cmd isEqual:@"openStore"]) [self openStore:body];
+    else if ([cmd isEqual:@"tray"]) self.status.visible = [body[@"visible"] boolValue];
+    else if ([cmd isEqual:@"media"]) [self updateMedia:message.body];
+    else if ([cmd isEqual:@"chooseFolders"]) [self chooseMusicFoldersOnly:YES];
     else if ([cmd isEqual:@"choose"]) [self choose:nil];
     else if ([cmd isEqual:@"lyrics"]) [self fetchLyrics:message.body];
     else if ([cmd isEqual:@"lyricsScreen"]) {
@@ -179,7 +309,7 @@ bool check_bridge(const char *json, const char *expected) {
         self.lyricsOwnsScreen = open && !full;
     }
     else if ([cmd isEqual:@"fullscreen"]) [self.window toggleFullScreen:nil];
-    else if (![cmd isEqual:@"import"]) [self send:message.body];
+    else if (![cmd isEqual:@"import"] && ![cmd isEqual:@"addFolders"]) [self send:message.body];
 }
 - (void)webView:(WKWebView *)web runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))completion {
     if (!frame.isMainFrame) { completion(nil); return; }
@@ -202,7 +332,11 @@ bool check_bridge(const char *json, const char *expected) {
     handler([action.request.URL isEqual:self.root] ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 - (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:@"SearchState"] ?: @"{}";
+    [self.web callAsyncJavaScript:@"restoreDiscovery(json)" arguments:@{@"json":saved}
+        inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
     [self send:@{@"cmd":@"init"}];
+    [self publishFolder];
     [self.timer invalidate];
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *__unused timer){
         [self send:@{@"cmd":@"tick"}];
@@ -226,6 +360,7 @@ bool check_bridge(const char *json, const char *expected) {
 }
 - (void)setupMedia {
     self.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    self.status.visible = NO;
     self.status.button.title = @"♫ Spotifuck";
     NSMenu *menu = [NSMenu new];
     self.trackItem = [menu addItemWithTitle:@"Spotifuck" action:@selector(revealPlayer:) keyEquivalent:@""];
@@ -249,23 +384,60 @@ bool check_bridge(const char *json, const char *expected) {
     [self bindCommand:center.previousTrackCommand action:@"prev"];
     [self bindCommand:center.nextTrackCommand action:@"next"];
 }
+- (NSImage *)readMediaCover:(NSString *)key {
+    if (!key.length) return nil;
+    NSData *request = [NSJSONSerialization dataWithJSONObject:@{@"cmd":@"art", @"key":key} options:0 error:nil];
+    NSString *json = [[NSString alloc] initWithData:request encoding:NSUTF8StringEncoding];
+    const char *result = dispatch_player(json.UTF8String);
+    if (!result) return nil;
+    NSData *response = [NSData dataWithBytes:result length:strlen(result)];
+    release_result(result);
+    NSDictionary *art = [NSJSONSerialization JSONObjectWithData:response options:0 error:nil];
+    if (![art[@"image"] isKindOfClass:NSString.class]) return nil;
+    NSData *bytes = [[NSData alloc] initWithBase64EncodedString:art[@"image"] options:0];
+    return bytes ? [[NSImage alloc] initWithData:bytes] : nil;
+}
+- (void)updateMediaCover:(NSString *)key {
+    if ([self.mediaCoverKey isEqual:key]) return;
+    self.mediaCoverKey = key;
+    self.mediaCover = nil;
+    self.status.button.image = nil;
+    self.trackItem.image = nil;
+    NSImage *image = [self readMediaCover:key];
+    if (!image.isValid) return;
+    self.mediaCover = [[MPMediaItemArtwork alloc] initWithBoundsSize:image.size requestHandler:^NSImage *(CGSize size){
+        NSImage *copy = [image copy];
+        if (size.width > 0 && size.height > 0) copy.size = size;
+        return copy;
+    }];
+    NSImage *mini = [image copy];
+    mini.size = NSMakeSize(18,18);
+    self.status.button.imagePosition = NSImageLeft;
+    self.status.button.image = mini;
+    NSImage *menuImage = [image copy];
+    menuImage.size = NSMakeSize(40,40);
+    self.trackItem.image = menuImage;
+}
 - (void)updateMedia:(NSDictionary *)data {
     BOOL loaded = [data[@"loaded"] boolValue], playing = [data[@"playing"] boolValue];
     NSString *title = loaded ? data[@"title"] : @"Spotifuck";
     NSString *label = loaded ? [NSString stringWithFormat:@"%@ — %@", title, data[@"artist"]] : title;
+    [self updateMediaCover:loaded && [data[@"art"] isKindOfClass:NSString.class] ? data[@"art"] : @""];
     self.trackItem.title = label;
     self.status.button.toolTip = label;
-    self.status.button.title = [NSString stringWithFormat:@"%@ %@", playing ? @"▶" : loaded ? @"Ⅱ" : @"♫", title];
+    self.status.button.title = self.mediaCover && playing ? title : [NSString stringWithFormat:@"%@ %@", playing ? @"▶" : loaded ? @"Ⅱ" : @"♫", title];
     self.status.button.cell.lineBreakMode = NSLineBreakByTruncatingTail;
     self.status.length = MIN(220, self.status.button.intrinsicContentSize.width + 12);
     self.toggleItem.title = playing ? @"Пауза" : @"Воспроизвести";
     MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
-    center.nowPlayingInfo = loaded ? @{
+    NSMutableDictionary *info = loaded ? [@{
         MPMediaItemPropertyTitle:title, MPMediaItemPropertyArtist:data[@"artist"],
         MPMediaItemPropertyAlbumTitle:data[@"album"], MPMediaItemPropertyPlaybackDuration:data[@"duration"],
         MPNowPlayingInfoPropertyElapsedPlaybackTime:data[@"position"],
         MPNowPlayingInfoPropertyPlaybackRate:playing ? @1 : @0
-    } : nil;
+    } mutableCopy] : nil;
+    if (self.mediaCover) info[MPMediaItemPropertyArtwork] = self.mediaCover;
+    center.nowPlayingInfo = loaded ? info : nil;
     center.playbackState = playing ? MPNowPlayingPlaybackStatePlaying :
         loaded ? MPNowPlayingPlaybackStatePaused : MPNowPlayingPlaybackStateStopped;
 }
@@ -327,6 +499,7 @@ bool check_bridge(const char *json, const char *expected) {
     [self alignWindowButtons];
     [NSApp activateIgnoringOtherApps:YES];
 }
+- (void)applicationWillTerminate:(NSNotification *)note { [self send:@{@"cmd":@"flushStats"}]; }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { return YES; }
 @end
 
